@@ -19,6 +19,9 @@ export interface Value {
   readonly closed?: boolean;
 }
 
+/** 每次语义求值的节点预算。 */
+const maxResolutionSteps = 12000;
+
 /** 基于 TypeScript 符号表解析别名、展开、枚举及对象成员。 */
 export class Values {
   private steps = 0;
@@ -27,7 +30,17 @@ export class Values {
   constructor(readonly checker: ts.TypeChecker, private readonly cancelled: () => boolean, private readonly module: (reference: string, from: string) => ts.SourceFile | undefined, private readonly adapters: readonly ScriptAdapter[] = []) {}
 
   /** 求值预算耗尽后不把残缺上下文缓存为完整结果。 */
-  get exhausted(): boolean { return this.steps > 12000; }
+  get exhausted(): boolean { return this.steps > maxResolutionSteps; }
+
+  /** 已使用的求值步数，用于核算共享摘要。 */
+  get resolutionSteps(): number { return this.steps; }
+
+  /** 摘要命中仍计入本次预算，余额不足时按原流程求值。 */
+  reuseSteps(count: number): boolean {
+    if (this.steps + count > maxResolutionSteps) return false;
+    this.steps += count;
+    return true;
+  }
 
   /** 建立尚未绑定工厂参数的表达式。 */
   value(node: ts.Node, declaration?: ts.Node): Value {
@@ -286,7 +299,7 @@ export class Values {
   /** 仅静态解释声明、别名和简单工厂返回值，递归路径独立检测循环。 */
   resolve(value: Value, seen = new Set<ts.Node>()): Value[] {
     const { node, bindings } = value;
-    if (this.cancelled() || ++this.steps > 12000 || seen.has(node) || seen.size > 80) return [];
+    if (this.cancelled() || ++this.steps > maxResolutionSteps || seen.has(node) || seen.size > 80) return [];
     if (value.template || value.members || value.items || value.runtimeType) return [value];
     // 先追踪原值再恢复显式类型，别名链不会丢失断言或源码位置。
     if (value.type) {

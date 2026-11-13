@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import type { Completion, LanguageRequest, ScriptDefinitionResolver, TemplateExpression, WorkspaceReader } from '../../api';
+import type { Completion, ExpressionInfo, LanguageRequest, ScriptDefinitionResolver, TemplateExpression, WorkspaceReader } from '../../api';
 import { ScriptProject } from './project';
 import type { ScriptOptions } from './project';
 import { query, queryContext } from './query';
@@ -58,6 +58,27 @@ export function createScriptResolver(reader: WorkspaceReader, options: (uri: str
     }
     return [...result.values()];
   }
+  /** 多个调用页面只报告共同可证明的名称错误，参数类型保留全部分支。 */
+  async function analyze(request: LanguageRequest, expression: TemplateExpression, diagnosticsOnly = false): Promise<ExpressionInfo | undefined> {
+    const contexts = expression.contexts ?? [{ uri: request.document.uri, scopes: undefined }];
+    const results: ExpressionInfo[] = [];
+    for (const context of contexts) {
+      const project = projectFor(request, context.uri);
+      const scope = await queryContext(project, request, expression, context.scopes);
+      const result = analyzeTemplate(project, request, expression, context.scopes, scope, diagnosticsOnly);
+      const calls = expression.modules?.length ? await checkWxsCalls(reader, request, expression, options(request.document.uri), scope ? (argument) => valueType(scope.values, evaluate(argument, scope.roots, scope.values, { uri: request.document.uri, offset: expression.range.start, prefix: expression.objectLiteral ? 2 : 1 })) : undefined) : [];
+      if (request.cancellation.isCancellationRequested) return undefined;
+      if (!result && !calls.length) return undefined;
+      results.push(result ? { ...result, diagnostics: [...result.diagnostics, ...calls] } : { type: { kind: 'unknown', display: 'unknown' }, diagnostics: calls, actions: [] });
+    }
+    if (!results.length) return undefined;
+    if (results.length === 1) return results[0];
+    const diagnostics = results[0]!.diagnostics.filter((item) => results.every((result) => result.diagnostics.some((other) => other.range.start === item.range.start && other.code === item.code)));
+    if (diagnosticsOnly) return { type: results[0]!.type, diagnostics, actions: [] };
+    const actions = results.flatMap((result) => result.actions).filter((action) => diagnostics.some((item) => item.range.start === action.range.start));
+    const types = [...new Map(results.map((result) => [result.type.display, result.type])).values()];
+    return { type: types.length === 1 ? types[0]! : { kind: 'unknown' as const, display: types.map((type) => type.display).join(' | '), alternatives: types }, diagnostics, actions };
+  }
   return {
     /** 已注册页面的空提示属于本页结论，不触发无关模板反查。 */
     async hasContext(request) {
@@ -102,24 +123,16 @@ export function createScriptResolver(reader: WorkspaceReader, options: (uri: str
     extractComponentParent: (request, name, reference, handlers) => extractComponentParent(reader, request, name, reference, handlers, options(request.document.uri)),
     /** 提取上下文只在生成组件时读取，不增加普通模板查询成本。 */
     componentExtractionScope: (request) => componentExtractionScope(reader, request, options(request.document.uri)),
-    /** 多个调用页面只报告共同可证明的名称错误，参数类型保留全部分支。 */
-    async analyze(request, expression) {
-      const contexts = expression.contexts ?? [{ uri: request.document.uri, scopes: undefined }];
-      const results: import('../../api').ExpressionInfo[] = [];
-      for (const context of contexts) {
-        const project = projectFor(request, context.uri);
-        const scope = await queryContext(project, request, expression, context.scopes);
-        const result = await analyzeTemplate(project, request, expression, context.scopes, scope);
-        const calls = expression.modules?.length ? await checkWxsCalls(reader, request, expression, options(request.document.uri), scope ? (argument) => valueType(scope.values, evaluate(argument, scope.roots, scope.values, { uri: request.document.uri, offset: expression.range.start, prefix: expression.objectLiteral ? 2 : 1 })) : undefined) : [];
-        if (request.cancellation.isCancellationRequested) return undefined;
-        if (!result && !calls.length) return undefined;
-        results.push(result ? { ...result, diagnostics: [...result.diagnostics, ...calls] } : { type: { kind: 'unknown', display: 'unknown' }, diagnostics: calls, actions: [] });
+    analyze,
+    /** 批量检查共享页面摘要，每个表达式保留自己的源码位置和调用作用域。 */
+    async diagnoseExpressions(request, expressions) {
+      const results = [];
+      for (const expression of expressions) {
+        if (request.cancellation.isCancellationRequested || request.checkpoint && !await request.checkpoint(request.cancellation)) return [];
+        const info = await analyze({ ...request, offset: expression.range.start }, expression, true);
+        results.push(info?.diagnostics);
       }
-      if (!results.length) return undefined;
-      const diagnostics = results[0]!.diagnostics.filter((item) => results.every((result) => result.diagnostics.some((other) => other.range.start === item.range.start && other.code === item.code)));
-      const actions = results.flatMap((result) => result.actions).filter((action) => diagnostics.some((item) => item.range.start === action.range.start));
-      const types = [...new Map(results.map((result) => [result.type.display, result.type])).values()];
-      return { type: types.length === 1 ? types[0]! : { kind: 'unknown' as const, display: types.map((type) => type.display).join(' | '), alternatives: types }, diagnostics, actions };
+      return request.cancellation.isCancellationRequested ? [] : results;
     },
     /** 导航不泄露仅供参数校验使用的签名数据。 */
     async resolve(request, expression) {

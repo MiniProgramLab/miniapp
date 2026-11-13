@@ -1,6 +1,7 @@
 import { ambientIndex } from './ambient-index';
 import type { AmbientIndex } from './ambient-index';
 import ts from 'typescript';
+import { programSource } from './parsed-source';
 import type { Cancellation, LanguageRequest, ProjectFileResolver, ScriptAdapter, WorkspaceDependency, WorkspaceReader, WorkspaceText } from '../../api';
 
 /** 脚本预算由公共计算契约描述，保留现有模块类型名称。 */
@@ -110,9 +111,10 @@ export class ScriptProject {
   private previousSources: ReadonlyMap<string, ts.SourceFile> | undefined;
   private entryImports: { uri: string; names: ReadonlySet<string> } | undefined;
   /** 入口语法导航保留父节点，依赖节点由 TypeScript 在绑定时统一补齐。 */
-  private entryUri: string | undefined;
   private readonly root: string;
   private bytes = 0;
+  /** 优先标准库单独限额，不占用历史工程的源码文件预算。 */
+  private libraryFiles = 0;
   private options: ts.CompilerOptions = {};
   /** 按需导航只读取模块路径配置，不建立完整脚本图。 */
   private navigationConfigured = false;
@@ -487,17 +489,20 @@ export class ScriptProject {
       const [current, depth] = queue.entries().next().value!;
       queue.delete(current);
       if (this.sources.has(current)) continue;
-      if (this.sources.size >= this.maxFiles) { this.exhausted = true; return; }
+      const library = !!this.settings.prioritizeLibrary && !!this.settings.libraryUri && current.startsWith(directory(this.settings.libraryUri));
+      if (library ? this.libraryFiles >= 128 : this.sources.size - this.libraryFiles >= this.maxFiles) { this.exhausted = true; return; }
       const content = await this.read(current);
       if (!content) continue;
       const previous = this.previousSources?.get(current);
       // 无函数语法的 TS 模型只解析类型检查所需注释，参数文档和 JS 注解仍完整保留。
       const leanComments = /\.[cm]?tsx?$/i.test(current) && !content.text.includes('(') && !content.text.includes('=>');
-      const source = previous?.text === content.text ? previous : ts.createSourceFile(current, content.text, { languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: leanComments ? ts.JSDocParsingMode.ParseForTypeErrors : ts.JSDocParsingMode.ParseAll }, current === this.entryUri, /\.wxs$/i.test(current) ? ts.ScriptKind.JS : undefined);
+      const source = previous?.text === content.text ? previous : programSource(this.reader, current, content.text, this.options,
+        leanComments ? ts.JSDocParsingMode.ParseForTypeErrors : ts.JSDocParsingMode.ParseAll, /\.wxs$/i.test(current) ? ts.ScriptKind.JS : undefined);
       this.sources.set(current, source);
+      if (library) this.libraryFiles++;
       const info = preprocess(source, this.reader.revision);
       const imports = this.entryImports?.uri === current ? info.importedFiles.filter((item) => this.entryImports!.names.has(item.fileName)) : info.importedFiles;
-      if (this.maxDepth && depth >= this.maxDepth && (imports.length || info.referencedFiles.length || info.libReferenceDirectives.length)) {
+      if (!library && this.maxDepth && depth >= this.maxDepth && (imports.length || info.referencedFiles.length || info.libReferenceDirectives.length)) {
         this.exhausted = true;
         this.explain({ code: 'budget', message: `脚本引用链达到 ${this.maxDepth} 层上限，可调整 wxml.maxScriptDepth；未继续展开依赖。`, uri: current });
         continue;
@@ -613,9 +618,9 @@ export class ScriptProject {
       if (await this.read(base + extension)) { entry = base + extension; break; }
     }
     if (!entry) { this.reader.navigation?.record({ code: 'missing', message: '当前模板没有找到同名 TS/JS 脚本，无法建立页面成员上下文。', uri: this.request.document.uri }); return undefined; }
-    this.entryUri = entry;
     if (!this.navigationConfigured) await this.configure(entry);
     if (imports) this.entryImports = { uri: entry, names: new Set(imports) };
+    if (this.settings.prioritizeLibrary && this.settings.libraryUri) await this.load(this.settings.libraryUri);
     await this.load(entry);
     for (const uri of additional) await this.load(uri);
     for (const uri of this.ambientRoots) await this.load(uri);
@@ -669,7 +674,7 @@ export class ScriptProject {
         const text = this.documents.get(uri)?.text;
         return text === undefined ? undefined : ts.ScriptSnapshot.fromString(text);
       },
-      getScriptKind: (uri) => /\.(?:js|wxs)$/i.test(uri) ? ts.ScriptKind.JS : ts.ScriptKind.TS,
+      getScriptKind: (uri) => /\.tsx$/i.test(uri) ? ts.ScriptKind.TSX : /\.jsx$/i.test(uri) ? ts.ScriptKind.JSX : /\.(?:[cm]?js|wxs)$/i.test(uri) ? ts.ScriptKind.JS : ts.ScriptKind.TS,
       getCurrentDirectory: () => this.root,
       getDefaultLibFileName: () => '',
       fileExists: (uri) => this.sources.has(uri),

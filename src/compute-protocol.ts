@@ -15,6 +15,8 @@ export interface ComputeRequest {
   baseline: readonly WorkspaceDependency[];
   scope?: number;
 }
+/** 同一端口按序写入文档槽，后续请求可仅发送槽号。 */
+export type ComputeWireRequest = Omit<ComputeRequest, 'document'> & { document: DocumentSnapshot | number; slot?: number };
 /** 宿主文件系统响应保留读取前修订，过期数据由调用链丢弃。 */
 export interface ComputeReply {
   kind: 'result'; id: number; value?: unknown; error?: string;

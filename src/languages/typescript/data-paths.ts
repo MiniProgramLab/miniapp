@@ -6,6 +6,8 @@ import { Values } from './values';
 import type { Value } from './values';
 import { componentFunctions } from './events';
 import { declarationDocumentation } from './documentation';
+import { registrationSource } from './direct-definition';
+import { nodeAt } from './navigation';
 import { accepts, semanticType } from './semantic-types';
 
 /** 路径中的名称和数字下标保留原始字符串范围。 */
@@ -140,8 +142,16 @@ function selected(site: Site, offset: number) {
 
 /** 数据路径服务复用脚本图，导航、类型提示和诊断使用同一套声明。 */
 export function createDataPathFeatures(reader: WorkspaceReader, options: (uri: string) => ScriptOptions = () => ({})): LanguageFeatures {
-  /** 光标位于字符串内部时才选择路径，普通赋值表达式不触发路径补全。 */
+  /** 先定位当前文件的声明名；外置更新对象及观察器仍交给语义图确认。 */
   async function query(request: LanguageRequest) {
+    if (request.cancellation.isCancellationRequested) return undefined;
+    const source = registrationSource(request.document.uri, request.document.text);
+    const token = nodeAt(source, request.offset);
+    if (!(ts.isIdentifier(token) || ts.isStringLiteralLike(token)) || !token.parent || !('name' in token.parent) || token.parent.name !== token) return undefined;
+    if (ts.isPropertyAccessExpression(token.parent)) {
+      const access = token.parent, assignment = access.parent;
+      if (!ts.isBinaryExpression(assignment) || assignment.left !== access || assignment.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return undefined;
+    }
     const state = await graph(reader, request, options(request.document.uri));
     const site = state?.sites.find((item) => request.offset >= item.range.start && request.offset <= item.range.end);
     const path = site && selected(site, request.offset);

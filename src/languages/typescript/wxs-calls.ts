@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { syntaxSource } from './parsed-source';
 import type { CallSignature, Diagnostic, LanguageRequest, ScriptModule, SemanticType, TemplateExpression, WorkspaceReader } from '../../api';
 import type { ScriptOptions } from './project';
 import { createWxsContext } from './wxs';
@@ -79,7 +80,7 @@ function source(reader: WorkspaceReader, request: LanguageRequest, expression?: 
   const base = template ? expression!.range.start - (expression!.objectLiteral ? 2 : 1) : inline?.inline?.range.start ?? 0;
   const text = template ? expression!.objectLiteral ? `{${expression!.text}}` : expression!.text : inline?.inline?.text ?? request.document.text;
   if (text.length > 2_000_000) { reader.navigation?.record({ code: 'budget', message: 'WXS 调用输入超过两百万字符上限，未解析。', uri: request.document.uri }); return undefined; }
-  const tree = template ? parse(text) : ts.createSourceFile(request.document.uri, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const tree = template ? parse(text) : syntaxSource(request.document.uri, text, ts.ScriptKind.JS);
   return { inline, template, base, tree, offset: request.offset - base };
 }
 

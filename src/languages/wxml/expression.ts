@@ -1,11 +1,12 @@
 import type { TemplateBinding, TemplateExpression, TextRange } from '../../api';
-import { readTag, skipExpression } from './parser';
+import { sharedReadTag, skipExpression } from './parser';
 import type { TagToken } from './parser';
 
 /** 从属性插值取得循环集合，保留表达式本身的偏移。 */
 export function interpolation(text: string, range: TextRange): TextRange | undefined {
-  const start = text.indexOf('{{', range.start);
-  if (start < 0 || start >= range.end) return undefined;
+  const relative = text.slice(range.start, range.end).indexOf('{{');
+  if (relative < 0) return undefined;
+  const start = range.start + relative;
   const end = skipExpression(text, start);
   return { start: start + 2, end: Math.min(range.end, text.slice(end - 2, end) === '}}' ? end - 2 : end) };
 }
@@ -40,14 +41,10 @@ export function templateExpressions(text: string): readonly TemplateExpression[]
   const cached = expressionCache.get(text);
   if (cached) { expressionCache.delete(text); expressionCache.set(text, cached); return cached; }
   const stack: TagToken[] = [], expressions: TemplateExpression[] = [];
-  /** 属性和正文使用相同的插值边界与循环作用域。 */
-  const collect = (start: number, end: number, tags: readonly TagToken[], objectLiteral = false): void => {
-    for (let cursor = text.indexOf('{{', start); cursor >= start && cursor < end;) {
-      const close = skipExpression(text, cursor);
-      const range = { start: cursor + 2, end: Math.min(end, text.slice(close - 2, close) === '}}' ? close - 2 : close) };
-      expressions.push({ text: text.slice(range.start, range.end), range, bindings: bindingsAt(text, tags, range.start), ...(objectLiteral ? { objectLiteral: true } : {}) });
-      cursor = text.indexOf('{{', Math.max(cursor + 2, close));
-    }
+  /** 记录绝对偏移，未闭合插值止于当前值的末尾。 */
+  const collect = (start: number, close: number, limit: number, tags: readonly TagToken[], objectLiteral = false): void => {
+    const range = { start: start + 2, end: Math.min(limit, text.slice(close - 2, close) === '}}' ? close - 2 : close) };
+    expressions.push({ text: text.slice(range.start, range.end), range, bindings: bindingsAt(text, tags, range.start), ...(objectLiteral ? { objectLiteral: true } : {}) });
   };
   for (let cursor = 0; cursor < text.length;) {
     if (text.startsWith('<!--', cursor)) {
@@ -55,9 +52,9 @@ export function templateExpressions(text: string): readonly TemplateExpression[]
       cursor = end < 0 ? text.length : end + 3;
     } else if (text.startsWith('{{', cursor)) {
       const end = skipExpression(text, cursor);
-      collect(cursor, end, stack); cursor = end;
+      collect(cursor, end, end, stack); cursor = end;
     } else if (text[cursor] === '<' && /[A-Za-z/]/.test(text[cursor + 1] ?? '')) {
-      const tag = readTag(text, cursor);
+      const tag = sharedReadTag(text, cursor);
       if (tag.closing) {
         const index = stack.map((item) => item.name).lastIndexOf(tag.name);
         if (index >= 0) stack.splice(index);
@@ -66,9 +63,15 @@ export function templateExpressions(text: string): readonly TemplateExpression[]
         for (const attribute of tag.attributes) {
           const range = attribute.valueRange;
           if (!range) continue;
-          collect(range.start, range.end, tags, tag.name === 'template' && attribute.name === 'data');
+          // 只在当前属性内找起点，闭合符仍按插值语法解析。
+          const value = text.slice(range.start, range.end);
+          for (let relative = value.indexOf('{{'); relative >= 0;) {
+            const start = range.start + relative;
+            const close = skipExpression(text, start);
+            collect(start, close, range.end, tags, tag.name === 'template' && attribute.name === 'data');
+            relative = value.indexOf('{{', close - range.start);
+          }
           if (/^(?:(?:capture-|mut-)?(?:bind|catch):?[\w-]+|worklet:[\w-]+)$/.test(attribute.name)) {
-            const value = text.slice(range.start, range.end);
             if (/^\s*(?:[$\p{ID_Start}_][$\p{ID_Continue}]*(?:\.[$\p{ID_Start}_][$\p{ID_Continue}]*)*\.?)?\s*$/u.test(value)) expressions.push({ text: value, range, bindings: bindingsAt(text, tags, range.start), event: true });
           }
         }

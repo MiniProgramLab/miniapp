@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { syntaxSource } from './parsed-source';
 import type { LanguageRequest, TextEdit, WorkspaceReader, WorkspaceText } from '../../api';
 import { ScriptProject } from './project';
 import type { ScriptOptions } from './project';
@@ -47,7 +48,7 @@ export async function registerComponent(reader: WorkspaceReader, request: Langua
   const base = request.document.uri.replace(/\.wxml$/i, '');
   const json = await reader.read(base + '.json');
   if (json) {
-    const source = ts.createSourceFile(base + '.json', json.text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JSON);
+    const source = syntaxSource(base + '.json', json.text, ts.ScriptKind.JSON);
     if (ts.parseConfigFileTextToJson(base + '.json', json.text).error) return [];
     const statement = source.statements[0];
     return statement && ts.isExpressionStatement(statement) && ts.isObjectLiteralExpression(statement.expression) ? registration(statement.expression, name, reference, source.fileName, json) : [];

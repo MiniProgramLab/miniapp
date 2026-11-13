@@ -15,7 +15,7 @@ function files(directory) {
   });
 }
 
-/** 语言模块只依赖本模块和公共契约，底座不能反向导入适配器。 */
+/** 语言模块可使用公共契约与纯解析缓存，底座不能反向导入适配器。 */
 function allowed(file, specifier) {
   const relative = path.relative(root, file).split(path.sep).join('/');
   const target = specifier.startsWith('.') ? path.relative(root, path.resolve(path.dirname(file), specifier)).split(path.sep).join('/') : specifier;
@@ -24,7 +24,7 @@ function allowed(file, specifier) {
   if (relative.startsWith('resolution/')) return target === 'api' || target.startsWith('api/') || target.startsWith('resolution/') || target === 'typescript' || target === 'node:path';
   if (relative.startsWith('languages/')) {
     const module = relative.split('/')[1];
-    return target === 'api' || target.startsWith('api/') || target.startsWith(`languages/${module}/`) || module === 'typescript' && target === 'typescript';
+    return target === 'api' || target.startsWith('api/') || target === 'core/parse-cache' || target.startsWith(`languages/${module}/`) || module === 'typescript' && target === 'typescript';
   }
   if (relative.startsWith('adapters/')) return !target.startsWith('languages/');
   return true;

@@ -63,6 +63,10 @@ export function createScriptResolver(reader: WorkspaceReader, options: (uri: str
     async references(request, targets, includeDeclaration) { return await (await load(request))?.references?.(request, targets, includeDeclaration) ?? []; },
     /** 表达式检查复用页面上下文，不提前加载编译器。 */
     async analyze(request, expression) { return (await load(request))?.analyze?.(request, expression); },
+    /** 批量检查只传回诊断，类型详情和修复由单点查询按需生成。 */
+    async diagnoseExpressions(request, expressions) {
+      return await (await load(request))?.diagnoseExpressions?.(request, expressions) ?? [];
+    },
     /** 组件注册按需加载，创建与修改均由工作区编辑应用。 */
     async registerComponent(request, name, reference) { return await (await load(request))?.registerComponent?.(request, name, reference) ?? []; },
     /** 事件转发编辑沿用脚本图及配置适配，不在普通查询中加载。 */

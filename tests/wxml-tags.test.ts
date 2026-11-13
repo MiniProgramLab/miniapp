@@ -3,7 +3,10 @@ import test from 'node:test';
 import type { Disposable, LanguageRequest } from '../src/api';
 import { provideCompletions } from '../src/languages/wxml/service';
 import { provideAutoClosingTag, provideLinkedTags } from '../src/languages/wxml/tag-editing';
-import { scanTags } from '../src/languages/wxml/parser';
+import { clearTagCache, readTag, scanTags, sharedReadTag } from '../src/languages/wxml/parser';
+import { clearTemplateNodeCache, templateLinks, templateNodes } from '../src/languages/wxml/template-document';
+import { clearStructureCache, structure } from '../src/languages/wxml/structure';
+import { clearExpressionCache, templateExpressions } from '../src/languages/wxml/expression';
 import { createWxmlPlugin } from '../src/languages/wxml';
 
 /** 光标标记对应编辑后的文档，自动闭合在刚输入的大于号后请求。 */
@@ -96,4 +99,30 @@ test('WXML 插件释放时清空词法快照，重新注册后标签功能保持
   assert.deepEqual(next, first);
   assert.deepEqual(await plugin.setup(context).linkedEditing!.provide(source), linked);
   for (const resource of subscriptions) resource.dispose();
+});
+
+test('表达式、模板作用域和结构查询共享完整词法快照，轻量扫描不强制建立全文节点', () => {
+  clearTagCache(); clearTemplateNodeCache(); clearStructureCache(); clearExpressionCache();
+  const text = '<template name="row"><view wx:for="{{rows}}"><text>{{item.title}}</text></view></template>';
+  const partial = scanTags(text);
+  partial.next(); partial.return(undefined);
+  const expressions = templateExpressions(text);
+  const tags = [...scanTags(text)], nodes = templateNodes(text), index = structure(text)!;
+  assert.equal(expressions.length, 2);
+  assert.equal(nodes[1]!.tag, tags[1]);
+  assert.equal(index.tags[1], tags[1]);
+  assert.equal(sharedReadTag(text, tags[1]!.start), tags[1]);
+  assert.deepEqual(templateLinks(text), nodes.filter((node) => node.tag.name === 'template'));
+  assert.equal([...scanTags(text)].length, 6);
+  const next = text.replace('title', 'other');
+  assert.notEqual(sharedReadTag(next, tags[1]!.start), tags[1]);
+  assert.equal(tags[1]!.attributes[0]!.name, 'wx:for');
+});
+
+test('超出词元或字符预算的文档仍逐位置返回正确标签', () => {
+  clearTagCache();
+  const dense = '<v/>'.repeat(17_000);
+  for (const offset of [0, 32_000, dense.length - 4]) assert.deepEqual(sharedReadTag(dense, offset), readTag(dense, offset));
+  const large = '<!--' + 'x'.repeat(250_000) + '--><view/>';
+  assert.deepEqual(sharedReadTag(large, large.indexOf('<view')), readTag(large, large.indexOf('<view')));
 });

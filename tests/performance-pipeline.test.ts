@@ -1,12 +1,34 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LanguageRequest, WorkspaceReader } from '../src/api';
+import { checkWorkspace } from '../src/core/workspace-check';
+import { createNavigationTracking } from '../src/adapters/vscode/navigation-tracking';
 import { createWorkspaceRevisions } from '../src/core/workspace-revisions';
 import { createDependencyTracking } from '../src/adapters/vscode/dependency-tracking';
 import { createProjectFileResolver } from '../src/resolution';
 import { createComponentScriptResolver, createScriptResolver } from '../src/languages/typescript';
 import { ScriptProject } from '../src/languages/typescript/project';
 import { createTemplateResolver } from '../src/languages/wxml';
+import { templateExpressions } from '../src/languages/wxml/expression';
+import { clearTemplateNodeCache, templateLinks, templateNodes } from '../src/languages/wxml/template-document';
+import { componentContexts } from '../src/languages/wxml/template-project';
+
+test('首次模板摘要与完整结构保留相同的调用位置、属性和定义边界', () => {
+  const fake = '<template is="hidden"/>';
+  const documents = [
+    `<!--${fake}--><![CDATA[${fake}]]><?a ${fake}?><wxs>const x='</wxs-other>${fake}'</wxs><include src="./part"/>`,
+    `<view title='${fake}' other="{{ f('>') }}"><template name='outer'><block><template name='inner'></block></template></view>`,
+    `<view wx:if="{{f('<', '\\"')}}"><template is='real' data="{{x:y}}"/></view>`,
+    '<template name="open"><view broken\'<template is="partial">',
+    '<x:component data-value=ok><import src="../shared"/><template is="real"/></x:component>',
+  ];
+  for (const text of documents) {
+    clearTemplateNodeCache();
+    const links = templateLinks(text);
+    assert.deepEqual(links, templateNodes(text).filter(({ tag }) => ['template', 'include', 'import'].includes(tag.name)));
+  }
+  assert.deepEqual(templateLinks(documents[0]!).map((node) => node.tag.name), ['include']);
+});
 
 /** 读取、修订及依赖追踪与宿主一致，保留可核对的源码版本。 */
 function fixture(input: Record<string, string>) {
@@ -26,6 +48,25 @@ function fixture(input: Record<string, string>) {
   const change = (name: string, text: string, structural = false) => { documents.set(root + name, text); version++; revisions.changed(root + name, root, structural); };
   return { root, reader, documents, request, reads, change, tracking, enumerations: () => enumerations };
 }
+
+test('编辑脚本后批量诊断刷新静态和动态更新字段，保留事件类型检查', async () => {
+  const text = '{{later}} {{other}} <view bindtap="count"/>';
+  const graph = fixture({ 'page.wxml': text, 'page.ts': 'Page({data:{count:1},update(){this.setData({later:1})}})' });
+  const resolver = createScriptResolver(graph.reader);
+  /** 每次诊断使用当前草稿，核对警告代码和原文范围。 */
+  const check = async () => {
+    const request = { ...graph.request('page.wxml'), analysisScope: {} };
+    const results = await resolver.diagnoseExpressions!(request, templateExpressions(text));
+    return results.flatMap((items) => items?.map((item) => [item.code, text.slice(item.range.start, item.range.end)]) ?? []);
+  };
+  try {
+    assert.deepEqual(await check(), [['unknown-variable', 'other'], ['invalid-handler', 'count']]);
+    graph.change('page.ts', 'Page({data:{count:1},update(){this.setData({other:1})}})');
+    assert.deepEqual(await check(), [['unknown-variable', 'later'], ['invalid-handler', 'count']]);
+    graph.change('page.ts', 'Page({data:{count:1},update(obj){this.setData(obj)}})');
+    assert.deepEqual(await check(), [['invalid-handler', 'count']]);
+  } finally { graph.tracking.dispose(); }
+});
 
 test('声明按配置归属读取，隔离嵌套工作树并保留显式共享声明', async () => {
   const graph = fixture({
@@ -109,4 +150,115 @@ test('模板调用图的首个请求取消后，其他调用者仍取得正确�
   const second = scripts.hover!(graph.request('card.wxml', 5), expression);
   await ready; await new Promise<void>((resolve) => setImmediate(resolve)); cancellation.isCancellationRequested = true; release();
   assert.equal(await first, undefined); assert.match((await second)!.description, /共享说明/); assert.equal(enumerations, 1);
+});
+
+test('批量模板诊断区分循环内外的位置，调用方编辑后丢弃整批旧结果', async () => {
+  const page = '<import src="./shared"/><template is="tile" data="{{rows:list}}"/>';
+  const template = '<template name="tile"><view wx:for="{{rows}}" wx:for-item="row">{{row}}</view>{{row}}</template>';
+  const graph = fixture({ 'page.wxml': page, 'shared.wxml': template });
+  const expressions = templateExpressions(template).filter((item) => item.text === 'row');
+  let edit = false;
+  const resolver = createTemplateResolver(graph.reader, { resolve: () => [], diagnoseExpressions: async (_request, batch) => {
+    assert.deepEqual(batch.map((item) => item.bindings.some((binding) => binding.name === 'row')), [true, false]);
+    assert.deepEqual(batch.map((item) => item.contexts?.[0]?.uri), [graph.root + 'page.wxml', graph.root + 'page.wxml']);
+    if (edit) graph.change('page.wxml', '\n' + page);
+    return batch.map(() => []);
+  } });
+  try {
+    assert.deepEqual(await resolver.diagnoseExpressions!(graph.request('shared.wxml'), expressions), [[], []]);
+    edit = true;
+    assert.deepEqual(await resolver.diagnoseExpressions!(graph.request('shared.wxml'), expressions), []);
+  } finally { graph.tracking.dispose(); }
+});
+
+test('工作区检查复用跨入口磁盘模板图，命中和增量更新都保留路径问题', async () => {
+  const text = '<template name="row">{{title}}</template>';
+  const graph = fixture({ 'first.wxml': text, 'second.wxml': text, 'page.wxml': '<import src="./first"/><template is="row"/>' });
+  const navigation = createNavigationTracking();
+  const reader: WorkspaceReader = { ...graph.reader, navigation,
+    async read(uri) {
+      const snapshot = await graph.reader.read(uri);
+      return snapshot && { text: snapshot.text };
+    },
+    fileResolver: () => ({ dependencies: [], candidates: async (_reference, from) => {
+      navigation.record({ code: 'budget', message: '路径配置达到预算', uri: from });
+      navigation.record({ code: 'error', message: '路径候选不完整', uri: from });
+      return [];
+    } }),
+  };
+  const targets = ['first.wxml', 'second.wxml'].map((name) => ({ uri: graph.root + name, languageId: 'wxml' }));
+  /** 用同一检查提供器验证文件清单、路径报告和当前调用方。 */
+  const check = () => checkWorkspace(reader, targets, [{ id: 'template', name: '模板', languages: ['wxml'], active: () => true,
+    provide: async (request) => (await componentContexts(reader, { ...request, offset: text.indexOf('title') })).map((item) => ({
+      code: 'caller', message: item.uri, severity: 'warning', range: { start: 0, end: 1 },
+    })),
+  }], { cancellation: { isCancellationRequested: false } });
+  try {
+    const first = await check();
+    assert.equal(first.report.status, 'incomplete');
+    assert.deepEqual(first.report.findings.map((item) => item.uri), [targets[0]!.uri]);
+    assert.deepEqual(first.report.issues.map((issue) => issue.message), Array(2).fill(['路径配置达到预算', '路径候选不完整']).flat());
+    assert.equal(graph.enumerations(), 1);
+    const warm = await check();
+    assert.deepEqual(warm.report.issues, first.report.issues);
+    assert.deepEqual(warm.report.findings, first.report.findings);
+    graph.change('page.wxml', '<import src="./first"/>');
+    const changed = await check();
+    assert.deepEqual(changed.report.findings, []);
+    assert.deepEqual(changed.report.issues, first.report.issues);
+    assert.equal(graph.enumerations(), 1);
+    await navigation.capture(() => componentContexts(reader, { ...graph.request('first.wxml'), offset: text.indexOf('title') }));
+    assert.equal(graph.enumerations(), 2);
+  } finally { navigation.dispose(); graph.tracking.dispose(); }
+});
+
+test('同一调用位置命中后仍随草稿更新绑定名称、集合与源码范围', async () => {
+  const template = '<template name="row">{{title}}</template>';
+  const caller = '<import src="./shared"/><view wx:for="{{items}}" wx:for-item="item"><template is="row"/></view>';
+  const graph = fixture({ 'shared.wxml': template, 'page.wxml': caller });
+  /** 当前页与模板分别使用各自的草稿版本。 */
+  const lookup = async () => (await componentContexts(graph.reader, graph.request('shared.wxml', template.indexOf('title'))))[0]!.scopes[0]!;
+  try {
+    const cold = await lookup();
+    assert.deepEqual(await lookup(), cold);
+    const changed = '\n' + caller.replace('{{items}}', '{{orders}}').replace('="item"', '="order"');
+    graph.change('page.wxml', changed);
+    const current = await lookup();
+    assert.equal(current.version, 2);
+    const item = current.bindings.find((binding) => binding.kind === 'item')!;
+    assert.equal(item.name, 'order');
+    assert.equal(item.collection, 'orders');
+    assert.equal(changed.slice(item.range.start, item.range.end), 'order');
+    assert.equal(cold.bindings[0]!.name, 'item');
+  } finally { graph.tracking.dispose(); }
+});
+
+test('逐次编辑调用、定义和 include 后的增量图与独立冷图相同', async () => {
+  const item = '<template name="tile">{{value}}</template>';
+  const call = '<import src="./shared"/><template is="tile" data="{{value:title}}"/>';
+  const graph = fixture({ 'shared.wxml': item, 'one.wxml': call, 'two.wxml': call, 'part.wxml': call,
+    'outer.wxml': '<include src="./part"/>', 'other.wxml': item });
+  /** 冷图重新读取相同内容，比较时剔除夹具为所有文件共用的测试版本号。 */
+  const verify = async () => {
+    const request = graph.request('shared.wxml', graph.documents.get(graph.root + 'shared.wxml')!.indexOf('value'));
+    const actual = await componentContexts(graph.reader, request);
+    const cold = await componentContexts({ root: graph.reader.root, read: graph.reader.read, findFiles: graph.reader.findFiles! }, request);
+    const normalize = (contexts: typeof actual) => contexts.map(({ uri, scopes }) => ({ uri, scopes: scopes.map(({ version: _version, ...scope }) => scope) }));
+    assert.deepEqual(normalize(actual), normalize(cold));
+    return actual;
+  };
+  try {
+    await verify();
+    graph.change('two.wxml', '\n' + call + '<template is="tile"/>');
+    const edited = await verify();
+    assert.ok(edited.filter((context) => context.uri.endsWith('/two.wxml')).every((context) => context.scopes[0]!.version === 2));
+    assert.equal(graph.enumerations(), 3);
+    graph.change('shared.wxml', '\n' + item); await verify();
+    graph.change('shared.wxml', item.replace('name="tile"', 'name="new"')); assert.deepEqual(await verify(), []);
+    graph.change('one.wxml', call.replace('is="tile"', 'is="new"')); await verify();
+    graph.change('part.wxml', call.replace('is="tile"', 'is="new"')); await verify();
+    graph.change('outer.wxml', '<include src="./two"/>'); await verify();
+    graph.change('one.wxml', '<template is="new"/>'); await verify();
+    graph.change('added.wxml', call.replace('is="tile"', 'is="new"'), true); await verify();
+  } finally { graph.tracking.dispose(); }
 });

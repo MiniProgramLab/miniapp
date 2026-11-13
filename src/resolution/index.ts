@@ -18,11 +18,11 @@ export function createProjectFileResolver(reader: WorkspaceReader, uri: string, 
     /** 延迟解析后仍将配置依赖返回公共消费者。 */
     get dependencies() { return resolver?.dependencies ?? []; },
     /** 动态加载期间取消的请求不会继续读取工作区。 */
-    async candidates(reference, from, kind) {
-      return await (await load())?.candidates(reference, from, kind) ?? [];
+    async candidates(reference, from, kind, knownCandidate) {
+      return await (await load())?.candidates(reference, from, kind, knownCandidate) ?? [];
     },
     /** 精准依赖通过公开端口透传，语言模块不依赖内部配置实现。 */
-    async resolve(reference, from, kind) { return await (await load())?.resolve!(reference, from, kind) ?? { candidates: [], dependencies: [] }; },
+    async resolve(reference, from, kind, knownCandidate) { return await (await load())?.resolve!(reference, from, kind, knownCandidate) ?? { candidates: [], dependencies: [] }; },
   };
 }
 

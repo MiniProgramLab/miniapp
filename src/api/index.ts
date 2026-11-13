@@ -1,4 +1,4 @@
-export type { FileReference, FileReferenceKind, ProjectFileResolver, WorkspaceDirectoryEntry, WorkspacePathSnapshot } from './files';
+export type { FileReference, FileReferenceKind, ProjectFileResolver, ProjectPathQuery, WorkspaceDirectoryEntry, WorkspacePathSnapshot } from './files';
 export type { NavigationStep, NavigationTracking, NavigationReport } from './navigation';
 export type { CheckProvider, CheckFile, CheckFinding, CheckIssue, CheckReport, CheckOptions, CheckResult } from './checks';
 export type { OutlineSymbol, FoldingRegion } from './structure';
@@ -41,6 +41,8 @@ export interface DocumentSnapshot {
   readonly uri: string;
   readonly languageId: string;
   readonly version: number;
+  /** 磁盘快照使用兼容版本零，跨文档索引须保留其无版本状态。 */
+  readonly unversioned?: true;
   readonly text: string;
 }
 
@@ -85,6 +87,8 @@ export interface Hover {
   readonly range: TextRange;
   /** 可选的使用处类型，不改变符号名称及原始注释。 */
   readonly type?: string;
+  /** 代码作为独立纯文本片段渲染，不允许嵌入命令或 HTML。 */
+  readonly code?: readonly { readonly language: string; readonly value: string; readonly caption?: string }[];
 }
 
 /** 当前文档中同步编辑的名称范围，正则描述允许保留联动的字符。 */
@@ -239,6 +243,8 @@ export interface ScriptDefinitionResolver {
   references?(request: LanguageRequest, targets: readonly Definition[], includeDeclaration: boolean): LanguageResult<readonly Reference[]>;
   /** 类型、未定义名称及快速修复共用一个静态查询，不执行模板或工程代码。 */
   analyze?(request: LanguageRequest, expression: TemplateExpression): LanguageResult<ExpressionInfo | undefined>;
+  /** 同一快照的表达式按序检查，空数组表示已检查，未识别的上下文返回 undefined。 */
+  diagnoseExpressions?(request: LanguageRequest, expressions: readonly TemplateExpression[]): LanguageResult<readonly (readonly Diagnostic[] | undefined)[]>;
   /** 为当前页面的静态配置注册选中的组件，保留原配置的注释和格式。 */
   registerComponent?(request: LanguageRequest, name: string, reference: string): LanguageResult<readonly TextEdit[]>;
   /** 组件提取合并静态注册及事件转发，未知作用域不生成部分修改。 */

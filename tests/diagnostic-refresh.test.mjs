@@ -6,7 +6,7 @@ import Module, { createRequire } from 'node:module';
 class Emitter {
   listeners = new Set();
   event = (listener) => { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; };
-  fire(value) { for (const listener of this.listeners) listener(value); }
+  fire(...values) { for (const listener of this.listeners) listener(...values); }
 }
 /** 文档接口仅实现实际诊断路径使用的能力。 */
 const document = (uri, languageId = 'wxml') => ({ uri: { toString: () => uri }, languageId, version: 1, isClosed: false, getText: () => '<view/>', offsetAt: () => 0, positionAt: () => ({ line: 0, character: 0 }) });
@@ -109,6 +109,31 @@ test('没有跟踪依赖的外部提供器保留原有语言刷新语义', async
     await settled(); const initial = calls;
     changed.fire({ document: document('file:///workspace/external.ts', 'typescript'), contentChanges: [{}] });
     await settled(); assert.equal(calls, initial + 2);
+  } finally { registration.dispose(); tracking.dispose(); }
+});
+
+test('目录结构事件刷新实际消费者，重算后的旧依赖不再触发刷新', async () => {
+  const revisions = createWorkspaceRevisions(), tracking = createDependencyTracking(revisions.revision);
+  const old = 'memfs://remote/目录/shared/', next = 'memfs://remote/目录/other/';
+  let watched = old;
+  const calls = [0, 0];
+  const host = createLanguageHost({ info() {}, error(_message, error) { throw error; } }, { revision: tracking.observe, capture: tracking.capture, onDidChange: files.event });
+  const registration = host.register({ id: 'test.directory', displayName: '目录刷新', languages: ['wxml'] }, { diagnostics: { provide(request) {
+    const i = request.document.uri === first.uri.toString() ? 0 : 1;
+    calls[i]++; tracking.observe(i ? 'memfs://remote/elsewhere/' : watched); return [];
+  } } });
+  /** 建立和撤销草稿都可能改变已观察祖先的修订。 */
+  const change = (directory, kind) => {
+    const uri = directory + 'sub/child.ts';
+    revisions.changed(uri, 'memfs://remote/', kind !== 'content'); files.fire(uri, kind);
+  };
+  try {
+    await settled(); assert.deepEqual(calls, [1, 1]);
+    change(old, 'content'); await settled(); assert.deepEqual(calls, [1, 1]);
+    watched = next;
+    change(old, 'open'); await settled(); assert.deepEqual(calls, [2, 1]);
+    change(old, 'structure'); await settled(); assert.deepEqual(calls, [2, 1]);
+    change(next, 'close'); await settled(); assert.deepEqual(calls, [3, 1]);
   } finally { registration.dispose(); tracking.dispose(); }
 });
 

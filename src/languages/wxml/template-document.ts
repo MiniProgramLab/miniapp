@@ -1,6 +1,6 @@
 import type { TextRange } from '../../api';
 import { bindingsAt, interpolation } from './expression';
-import { readTag, skipExpression } from './parser';
+import { readTag, sharedReadTag, skipExpression } from './parser';
 import type { TagToken } from './parser';
 
 /** 模板节点记录完整范围，用于隔离命名模板与循环作用域。 */
@@ -16,37 +16,73 @@ let nodeCharacters = 0;
 /** 卸载时同步释放节点快照。 */
 export function clearTemplateNodeCache(): void { nodeCache.clear(); nodeCharacters = 0; }
 
-/** 保留模板结构而不执行表达式，忽略注释和 WXS 中的伪标签。 */
+/** 注释、CDATA 和处理指令中的标签不参与模板结构。 */
+function afterSection(text: string, content: number, terminator: string): number {
+  const end = text.indexOf(terminator, content);
+  return end < 0 ? text.length : end + terminator.length;
+}
+
+/** 全量节点与引用摘要共用闭合规则，摘要仅为模板标签分配节点。 */
+function collectNodes(text: string, linksOnly: boolean): TemplateNode[] {
+  const nodes: TemplateNode[] = [];
+  const stack: { name: string; node?: TemplateNode }[] = [];
+  const starts = /<|\{\{/g, names = /[\w:.-]+/y;
+  // 引号内的插值可能包含引号或尖括号，复杂标签交给完整词法器。
+  const simpleEnd = /(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"{]*"|'[^'{]*'|[^"'{}\s<>/=]+))?)*\s*(?:\/\s*)?>/y;
+  const wxsEnd = /<\/wxs(?=[\s>])/g;
+  let cursor = 0;
+  while (cursor < text.length) {
+    starts.lastIndex = cursor;
+    const next = starts.exec(text);
+    if (!next) break;
+    const start = next.index;
+    cursor = starts.lastIndex;
+    if (text.startsWith('{{', start)) { cursor = skipExpression(text, start); continue; }
+    if (text.startsWith('<!--', start)) { cursor = afterSection(text, start + 4, '-->'); continue; }
+    if (text.startsWith('<![CDATA[', start)) { cursor = afterSection(text, start + 9, ']]>'); continue; }
+    if (text.startsWith('<?', start)) { cursor = afterSection(text, start + 2, '?>'); continue; }
+    if (!/[A-Za-z/]/.test(text[start + 1] ?? '')) continue;
+    const closing = text[start + 1] === '/';
+    names.lastIndex = start + (closing ? 2 : 1);
+    const name = names.exec(text)?.[0] ?? '';
+    const keep = !linksOnly || name === 'template' || name === 'import' || name === 'include';
+    simpleEnd.lastIndex = start + (closing ? 2 : 1) + name.length;
+    let tag: TagToken | undefined;
+    if (!keep && simpleEnd.test(text)) cursor = simpleEnd.lastIndex;
+    else { tag = linksOnly ? readTag(text, start) : sharedReadTag(text, start); cursor = Math.max(start + 1, tag.end); }
+    if (closing) {
+      let index = stack.length - 1;
+      while (index >= 0 && stack[index]!.name !== name) index--;
+      if (index >= 0) {
+        for (let i = index; i < stack.length; i++) { const node = stack[i]!.node; if (node) node.end = cursor; }
+        stack.length = index;
+      }
+      continue;
+    }
+    const selfClosing = tag?.selfClosing ?? text[cursor - 2] === '/';
+    const node = tag && keep ? { tag, end: selfClosing ? cursor : text.length } : undefined;
+    if (node) nodes.push(node);
+    if (!selfClosing && name === 'wxs') {
+      wxsEnd.lastIndex = cursor;
+      cursor = wxsEnd.exec(text)?.index ?? text.length;
+      if (node) node.end = cursor;
+    } else if (!selfClosing) stack.push(node ? { name, node } : { name });
+  }
+  return nodes;
+}
+
+/** 首次建图只收集引用、调用和定义，普通文档直接跳过。 */
+export function templateLinks(text: string): TemplateNode[] {
+  if (!/<(?:template|import|include)(?![\w:.-])/.test(text)) return [];
+  const cached = nodeCache.get(text);
+  return cached ? cached.filter(({ tag }) => tag.name === 'template' || tag.name === 'import' || tag.name === 'include') : collectNodes(text, true);
+}
+
+/** 查询作用域时才保存普通标签和属性。 */
 export function templateNodes(text: string): TemplateNode[] {
   const cached = nodeCache.get(text);
   if (cached) { nodeCache.delete(text); nodeCache.set(text, cached); return cached; }
-  const nodes: TemplateNode[] = [];
-  const stack: TemplateNode[] = [];
-  for (let cursor = 0; cursor < text.length;) {
-    if (text.startsWith('<!--', cursor)) {
-      const end = text.indexOf('-->', cursor + 4);
-      cursor = end < 0 ? text.length : end + 3;
-    } else if (text.startsWith('{{', cursor)) cursor = skipExpression(text, cursor);
-    else if (text[cursor] === '<' && /[A-Za-z/]/.test(text[cursor + 1] ?? '')) {
-      const tag = readTag(text, cursor);
-      if (tag.closing) {
-        let index = stack.length - 1;
-        while (index >= 0 && stack[index]!.tag.name !== tag.name) index--;
-        if (index >= 0) for (const node of stack.splice(index)) node.end = tag.end;
-      } else {
-        const node: TemplateNode = { tag, end: tag.selfClosing ? tag.end : text.length };
-        nodes.push(node);
-        if (!tag.selfClosing && tag.name === 'wxs') {
-          const end = text.indexOf('</wxs', tag.end);
-          cursor = end < 0 ? text.length : end;
-          node.end = cursor;
-          continue;
-        }
-        if (!tag.selfClosing) stack.push(node);
-      }
-      cursor = Math.max(cursor + 1, tag.end);
-    } else cursor++;
-  }
+  const nodes = collectNodes(text, false);
   if (text.length <= 250_000 && nodes.length <= 16_000) {
     nodeCache.set(text, nodes); nodeCharacters += text.length;
     while (nodeCache.size > 8 || nodeCharacters > 1_000_000) {

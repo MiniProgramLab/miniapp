@@ -12,12 +12,21 @@ function expressionRequests(request: LanguageRequest) {
 export async function templateDiagnostics(request: LanguageRequest, scripts: ScriptDefinitionResolver): Promise<readonly Diagnostic[]> {
   const diagnostics: Diagnostic[] = [];
   const checkpoint = request.checkpoint;
-  for (const { request: candidate, expression } of expressionRequests(request)) {
+  const requests = expressionRequests(request);
+  if (scripts.diagnoseExpressions) {
+    for (let start = 0; start < requests.length; start += 32) {
+      if (request.cancellation.isCancellationRequested || checkpoint && !await checkpoint(request.cancellation)) return [];
+      const expressions = requests.slice(start, start + 32).map((item) => item.expression);
+      for (const items of await scripts.diagnoseExpressions(request, expressions)) if (items) diagnostics.push(...items);
+    }
+    return request.cancellation.isCancellationRequested ? [] : diagnostics;
+  }
+  for (const { request: candidate, expression } of requests) {
     if (request.cancellation.isCancellationRequested || checkpoint && !await checkpoint(request.cancellation)) return [];
     const result = await scripts.analyze?.(candidate, expression);
     diagnostics.push(...result?.diagnostics ?? []);
   }
-  return diagnostics;
+  return request.cancellation.isCancellationRequested ? [] : diagnostics;
 }
 
 /** 灯泡只分析选区涉及的表达式，避免一次修复重新检查整个工作区。 */

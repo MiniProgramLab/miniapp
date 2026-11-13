@@ -47,13 +47,13 @@ export async function checkWorkspace(reader: WorkspaceReader, supplied: readonly
     const captured = new Map<string, string>();
     if (own !== undefined) captured.set(file.uri, own);
     let stable = true;
-    const request = { document: { uri: file.uri, text: snapshot.text, languageId: file.languageId, version: snapshot.version ?? 0 }, offset: 0, cancellation: options.cancellation, checkpoint };
+    const request = { document: { uri: file.uri, text: snapshot.text, languageId: file.languageId, version: snapshot.version ?? 0, ...(snapshot.version === undefined ? { unversioned: true as const } : {}) }, offset: 0, cancellation: options.cancellation, checkpoint };
     for (const provider of matching) {
       if (options.cancellation.isCancellationRequested) break;
       if (!provider.active()) { addIssue({ uri: file.uri, provider: provider.name, message: '检查器已卸载，未完成此项检查。' }); continue; }
       try {
         const provide = () => provider.provide(request);
-        const trace = () => reader.navigation ? reader.navigation.capture(provide) : Promise.resolve(provide()).then((value) => ({ value, steps: [] }));
+        const trace = () => reader.navigation ? reader.navigation.capture(provide, 'issues') : Promise.resolve(provide()).then((value) => ({ value, steps: [] }));
         const result = reader.capture ? await reader.capture(trace) : { value: await trace(), dependencies: [] };
         for (const dependency of result.dependencies) {
           const previous = captured.get(dependency.uri);

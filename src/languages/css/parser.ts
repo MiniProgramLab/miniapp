@@ -1,19 +1,20 @@
 import type { TextRange, WorkspaceText } from '../../api';
+import { createParseCache } from '../../core/parse-cache';
 import { tokenize } from './lexer';
 import { dialectOf } from './uri';
 import type { Dialect, ImportEdge, Scope, StyleIndex, StyleSymbol, SymbolKind, SymbolReference, Token } from './types';
 
-/** 语法索引按文件与方言隔离；命中时仍使用本次读取的文本和版本。 */
-const styleCache = new Map<string, StyleIndex>();
-/** 同时限制文本量、词法单元与文件数量，避免索引长期占用内存。 */
-let cachedCharacters = 0;
-let cachedTokens = 0;
+/** 共享结构不携带文档版本，各请求附加自己的快照元数据。 */
+type StyleSyntax = Pick<StyleIndex, 'tokens' | 'symbols' | 'imports' | 'selectors'>;
+/** 文件数量独立于结构预算，多个短样式模块可复用同一解析底座。 */
+const styleCache = createParseCache<StyleSyntax>({
+  maxEntries: 256, maxCharacters: 1_000_000, maxFileCharacters: 250_000, maxWeight: 40_000, maxFileWeight: 20_000,
+  weight: (syntax) => syntax.tokens.length,
+});
 
 /** 模块卸载时释放文本、词法单元和作用域图，不保留已关闭的请求快照。 */
 export function clearStylesheetCache(): void {
   styleCache.clear();
-  cachedCharacters = 0;
-  cachedTokens = 0;
 }
 
 /** Sass 将标识符中的下划线和连字符视为等价；CSS 和 Less 保持原样。 */
@@ -39,6 +40,8 @@ function imports(tokens: readonly Token[], text: string, scope: Scope, dialect: 
     if (!token) break;
     let reference: string;
     let range: TextRange;
+    /** 保留路径词元的位置以识别默认命名空间。 */
+    let pathToken = cursor;
     if (token.kind === 'string') {
       reference = token.value;
       range = { start: token.start + 1, end: token.start + 1 + reference.length };
@@ -48,6 +51,7 @@ function imports(tokens: readonly Token[], text: string, scope: Scope, dialect: 
       const first = tokens[cursor + 2];
       const last = tokens[end - 1];
       if (end < 0 || !first || !last) break;
+      pathToken = cursor + 2;
       range = { start: first.start + (first.kind === 'string' ? 1 : 0), end: last.end - (last.kind === 'string' ? 1 : 0) };
       reference = text.slice(range.start, range.end);
       cursor = end + 1;
@@ -67,6 +71,7 @@ function imports(tokens: readonly Token[], text: string, scope: Scope, dialect: 
     const namespace = reference.split('/').pop()!.replace(/^_/, '').replace(/\.[^.]+$/, '');
     result.push({ kind, reference, range, scope,
       namespace: symbolName(kind === 'use' ? alias ?? namespace : '*', dialect),
+      ...(kind === 'use' && tokens[pathToken]?.kind === 'string' && tokens[pathToken + 1]?.value !== 'as' ? { implicitNamespace: true } : {}),
       prefix: kind === 'forward' && alias && alias !== '*' ? alias : '',
       ...(show ? { show } : {}), ...(hide ? { hide } : {}),
     });
@@ -78,22 +83,17 @@ function imports(tokens: readonly Token[], text: string, scope: Scope, dialect: 
 
 /** 为后续跨文件分析建立无编辑器依赖的静态索引。 */
 export function parseStylesheet(uri: string, content: WorkspaceText, dialect: Dialect = dialectOf(uri)): StyleIndex {
-  const key = `${uri}\0${dialect}`;
-  const cached = styleCache.get(key);
-  if (cached) {
-    styleCache.delete(key);
-    if (cached.text === content.text) {
-      styleCache.set(key, cached);
-      return { ...content, uri, dialect, tokens: cached.tokens, symbols: cached.symbols, imports: cached.imports, selectors: cached.selectors };
-    }
-    cachedCharacters -= cached.text.length;
-    cachedTokens -= cached.tokens.length;
-  }
-  const tokens = tokenize(content.text, dialect);
+  const syntax = styleCache.read({ uri, text: content.text, mode: dialect }, () => parseStyleSyntax(content.text, dialect));
+  return { ...content, uri, dialect, ...syntax };
+}
+
+/** 仅在正文或方言变化时建立词元、作用域及导入边。 */
+function parseStyleSyntax(text: string, dialect: Dialect): StyleSyntax {
+  const tokens = tokenize(text, dialect);
   const symbols: StyleSymbol[] = [];
   const edges: ImportEdge[] = [];
   const selectorRanges: TextRange[] = [];
-  const root: Scope = { start: 0, end: content.text.length, selectors: [] };
+  const root: Scope = { start: 0, end: text.length, selectors: [] };
   const stack = [root];
   let boundary = 0;
   let parentheses = 0;
@@ -101,12 +101,13 @@ export function parseStylesheet(uri: string, content: WorkspaceText, dialect: Di
 
   /** 注册声明并沿用原始范围，标准化仅影响名称比较。 */
   const add = (token: Token, kind: SymbolKind, scope: Scope, name = token.value, range: TextRange = token): void => {
-    symbols.push({ name: kind === 'class' || kind === 'custom-property' ? name : symbolName(name, dialect), kind, scope, range: { start: range.start, end: range.end } });
+    symbols.push({ name: kind === 'class' || kind === 'custom-property' ? name : symbolName(name, dialect), kind, scope, range: { start: range.start, end: range.end },
+      ...(kind === 'variable' && token.start >= scope.start && stack.at(-1) !== scope ? { declarationScope: stack.at(-1)! } : {}) });
   };
 
   /** 分号或块末尾封闭语句时，收集变量与导入边。 */
   const statement = (items: readonly Token[], scope: Scope): void => {
-    edges.push(...imports(items, content.text, scope, dialect));
+    edges.push(...imports(items, text, scope, dialect));
     const first = items[0];
     if (first && items[1]?.value === ':') {
       if (first.value.startsWith('--')) add(first, 'custom-property', scope);
@@ -133,7 +134,7 @@ export function parseStylesheet(uri: string, content: WorkspaceText, dialect: Di
     if (token.value !== '{') continue;
     const header = tokens.slice(boundary, index);
     const first = header[0];
-    const scope: Scope = { start: token.start, end: content.text.length, parent, selectors: parent.selectors };
+    const scope: Scope = { start: token.start, end: text.length, parent, selectors: parent.selectors };
     if (first && ['@mixin', '@function'].includes(first.value) && dialect === 'scss') {
       const name = header[1];
       if (name) add(name, first.value === '@mixin' ? 'mixin' : 'function', parent);
@@ -146,7 +147,7 @@ export function parseStylesheet(uri: string, content: WorkspaceText, dialect: Di
       add(header[1], 'custom-property', parent);
     } else if (first && !first.value.startsWith('@') && !first.value.startsWith('$') && !first.value.startsWith('--')) {
       selectorRanges.push({ start: first.start, end: token.start });
-      const raw = content.text.slice(first.start, token.start).trim();
+      const raw = text.slice(first.start, token.start).trim();
       // 展开常见嵌套和 & 后缀，定义位置仍指向当前文件的原始选择器。
       const selectors = raw.split(',').flatMap((own) => parent.selectors.length
         ? parent.selectors.map((ancestor) => own.includes('&') ? own.replaceAll('&', ancestor) : `${ancestor} ${own}`)
@@ -173,25 +174,11 @@ export function parseStylesheet(uri: string, content: WorkspaceText, dialect: Di
     boundary = index + 1;
   }
   statement(tokens.slice(boundary), stack.at(-1)!);
-  const result = { ...content, uri, dialect, tokens, symbols, imports: edges, selectors: selectorRanges };
-  if (content.text.length <= 250_000 && tokens.length <= 20_000) {
-    styleCache.set(key, result);
-    cachedCharacters += content.text.length;
-    cachedTokens += tokens.length;
-    while (styleCache.size > 16 || cachedCharacters > 1_000_000 || cachedTokens > 40_000) {
-      const oldest = styleCache.keys().next().value!;
-      const previous = styleCache.get(oldest)!;
-      cachedCharacters -= previous.text.length;
-      cachedTokens -= previous.tokens.length;
-      styleCache.delete(oldest);
-    }
-  }
-  return result;
+  return { tokens, symbols, imports: edges, selectors: selectorRanges };
 }
 
 /** 将光标位置识别为真实代码引用，字符串和注释不产生伪跳转。 */
-export function referenceAt(index: StyleIndex, offset: number): SymbolReference | undefined {
-  const at = index.tokens.findIndex((token) => token.kind === 'word' && offset >= token.start && offset <= token.end);
+export function referenceAt(index: StyleIndex, offset: number, at = index.tokens.findIndex((token) => token.kind === 'word' && offset >= token.start && offset <= token.end)): SymbolReference | undefined {
   const token = index.tokens[at];
   if (!token) return undefined;
   const before = index.tokens[at - 1];

@@ -43,7 +43,10 @@
     "onLanguage:scss",
     "onLanguage:less",
     "onLanguage:typescript",
-    "onLanguage:javascript"
+    "onLanguage:javascript",
+    "onLanguage:typescriptreact",
+    "onLanguage:javascriptreact",
+    "onLanguage:vue"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
@@ -146,6 +149,8 @@
       }
     ],
     "configurationDefaults": {
+      "scss.hover.documentation": false,
+      "less.hover.documentation": false,
       "[wxml]": {
         "editor.linkedEditing": true,
         "editor.quickSuggestions": {

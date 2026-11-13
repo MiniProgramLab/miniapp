@@ -1,7 +1,7 @@
 import ts from 'typescript';
 import type { CodeAction, Diagnostic, ExpressionInfo, LanguageRequest, SemanticType, TemplateExpression, TemplateScope, TextEdit, TextRange } from '../../api';
 import { ScriptProject } from './project';
-import { queryContext } from './query';
+import type { queryContext } from './query';
 import { evaluate, parse } from './template-values';
 import type { Value, Values } from './values';
 import { semanticType } from './semantic-types';
@@ -77,15 +77,17 @@ function createHandler(project: ScriptProject, context: NonNullable<Awaited<Retu
   return undefined;
 }
 
-/** 仅完整且已识别的页面作用域参与名称检查，未知宏、动态索引和开放类型不误报。 */
-export async function analyzeTemplate(project: ScriptProject, request: LanguageRequest, expression: TemplateExpression, scopes?: readonly TemplateScope[], context?: Awaited<ReturnType<typeof queryContext>>): Promise<ExpressionInfo | undefined> {
-  context ??= await queryContext(project, request, expression, scopes);
-  if (!context || !context.registrations.length || context.values.exhausted || project.exhausted || project.cancelled) return undefined;
-  const { values, roots } = context;
-  /** 动态 setData 或未知 Behavior 不能证明名称不存在，静态更新字段则作为有效名称。 */
+/** 注册集合属于同一入口和 Program，脚本或适配配置改变后会更换。 */
+const pageUpdates = new WeakMap<readonly Value[], { openScope: boolean; updated: ReadonlySet<string>; steps: number }>();
+
+/** 收集页面和 Behavior 中可见的静态更新字段及动态写入。 */
+function pageUpdateSummary(project: ScriptProject, values: Values, registrations: readonly Value[]) {
+  const cached = pageUpdates.get(registrations);
+  if (cached && values.reuseSteps(cached.steps)) return cached;
+  const before = values.resolutionSteps;
   let openScope = false;
   const updated = new Set<string>();
-  for (const registered of context.registrations) {
+  for (const registered of registrations) {
     const functions = new Set(componentFunctions(values, registered));
     for (const resolved of values.resolve(registered)) {
       const fields = values.fields(resolved);
@@ -112,17 +114,28 @@ export async function analyzeTemplate(project: ScriptProject, request: LanguageR
     };
     for (const callback of functions) updates(callback);
   }
+  const summary = { openScope, updated, steps: values.resolutionSteps - before };
+  if (!values.exhausted && !project.cancelled && !project.exhausted) pageUpdates.set(registrations, summary);
+  return summary;
+}
+
+/** 批量诊断沿用单点分析规则，按需计算修复和表达式类型。 */
+export function analyzeTemplate(project: ScriptProject, request: LanguageRequest, expression: TemplateExpression, scopes: readonly TemplateScope[] | undefined, context: Awaited<ReturnType<typeof queryContext>>, diagnosticsOnly: boolean): ExpressionInfo | undefined {
+  if (!context || !context.registrations.length || context.values.exhausted || project.exhausted || project.cancelled) return undefined;
+  const { values, roots } = context;
+  const { openScope, updated } = pageUpdateSummary(project, values, context.registrations);
   const prefix = expression.objectLiteral ? 2 : 1;
   const source = parse(expression.objectLiteral ? `{${expression.text}}` : expression.text);
   if ((source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length) return undefined;
   const diagnostics: Diagnostic[] = [];
   const actions: CodeAction[] = [];
   /** 一个错误只比较对应作用域的名称，不按全文猜测相似字符串。 */
-  const missing = (node: ts.Identifier, names: readonly string[], member = false): void => {
+  const missing = (node: ts.Identifier, names: () => readonly string[], member = false): void => {
     const range = { start: expression.range.start + node.getStart(source) - prefix, end: expression.range.start + node.end - prefix };
     const message = member ? `当前对象未声明成员 ${node.text}。` : expression.event ? `当前页面未声明事件处理方法 ${node.text}。` : `当前模板作用域未声明 ${node.text}。`;
     diagnostics.push({ range, message, severity: 'warning', code: member ? 'unknown-member' : expression.event ? 'unknown-handler' : 'unknown-variable' });
-    const candidates = names.map((name) => ({ name, distance: distance(node.text, name) })).filter((item) => item.distance <= Math.min(2, Math.floor(node.text.length / 2))).sort((left, right) => left.distance - right.distance).slice(0, 3);
+    if (diagnosticsOnly) return;
+    const candidates = names().map((name) => ({ name, distance: distance(node.text, name) })).filter((item) => item.distance <= Math.min(2, Math.floor(node.text.length / 2))).sort((left, right) => left.distance - right.distance).slice(0, 3);
     for (const candidate of candidates) actions.push({ title: `改为 ${candidate.name}`, kind: 'quickfix', range, edits: [{ uri: request.document.uri, range, oldText: node.text, newText: candidate.name, version: request.document.version }] });
     if (expression.event && !member && /^[$\p{ID_Start}_][$\p{ID_Continue}]*$/u.test(expression.text.trim())) {
       const action = createHandler(project, context, node.text, range);
@@ -144,14 +157,14 @@ export async function analyzeTemplate(project: ScriptProject, request: LanguageR
           return !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) && !values.checker.getIndexTypeOfType(type, ts.IndexKind.String);
         });
       });
-      if (known && ts.isIdentifier(node.name) && fields.every((field) => !field.has(node.name.text))) missing(node.name, [...new Set(fields.flatMap((field) => [...field.keys()]))], true);
+      if (known && ts.isIdentifier(node.name) && fields.every((field) => !field.has(node.name.text))) missing(node.name, () => [...new Set(fields.flatMap((field) => [...field.keys()]))], true);
       return;
     }
     if (ts.isPropertyAssignment(node)) { visit(node.initializer); return; }
     if (ts.isIdentifier(node)) {
       const passed = scopes?.some((scope) => scope.data);
       if (!roots.has(node.text) && !expression.modules?.some((module) => module.name === node.text) && !['undefined', 'NaN', 'Infinity'].includes(node.text)
-        && (!openScope || passed) && (expression.event || passed || !updated.has(node.text))) missing(node, [...roots.keys()]);
+        && (!openScope || passed) && (expression.event || passed || !updated.has(node.text))) missing(node, () => [...roots.keys()]);
       return;
     }
     if (ts.isFunctionLike(node)) return;
@@ -160,7 +173,8 @@ export async function analyzeTemplate(project: ScriptProject, request: LanguageR
   const statement = source.statements[0];
   const node = statement && ts.isExpressionStatement(statement) ? statement.expression : undefined;
   if (node) visit(node);
-  const type = node ? valueType(values, evaluate(node, roots, values)) : { kind: 'unknown' as const, display: 'unknown' };
+  // WXS 参数检查继续沿用同一求值预算。
+  const type = node && (!diagnosticsOnly || expression.event || expression.modules?.length) ? valueType(values, evaluate(node, roots, values)) : { kind: 'unknown' as const, display: 'unknown' };
   /** 已存在的标量或对象字段不能充当处理函数，未知类型和通用 Function 保持兼容。 */
   const nonCallable = (type: SemanticType): boolean => type.alternatives ? type.alternatives.every(nonCallable) : type.kind !== 'unknown' && type.kind !== 'function' && type.display !== 'Function';
   if (expression.event && !diagnostics.length && nonCallable(type)) {

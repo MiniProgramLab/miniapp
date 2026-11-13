@@ -1,4 +1,5 @@
 import type { TextRange } from '../../api';
+import { createParseCache } from '../../core/parse-cache';
 
 /** 属性保留名称、赋值符和值范围，补全时不会覆盖已有值。 */
 export interface AttributeToken {
@@ -20,17 +21,20 @@ export interface TagToken {
   readonly selfClosing: boolean;
 }
 
-/** 仅复用完整文本相同的词法结果，限制文档数量、文本量和标签数量。 */
-const tagCache = new Map<string, readonly TagToken[]>();
-/** 缓存预算包含源文本和标签，连续编辑不会无限保留旧快照。 */
-let cachedCharacters = 0;
-let cachedTags = 0;
+/** 超预算文档只记录不可驻留标记，防止每个标签都尝试重建全文索引。 */
+interface LexicalSnapshot { readonly tags: readonly TagToken[] | undefined; starts?: ReadonlyMap<number, TagToken> }
+/** 词法枚举和按偏移读取共用同一批标签对象。 */
+const tagCache = createParseCache<LexicalSnapshot>({
+  maxEntries: 8, maxCharacters: 1_000_000, maxFileCharacters: 250_000, maxWeight: 20_000,
+  key: (snapshot) => snapshot.text,
+  weight: (snapshot) => snapshot.tags?.length ?? 0,
+});
+/** 无工作区语义的 WXML 词法视图按完整正文确定身份。 */
+const snapshotOf = (text: string) => ({ uri: '', text, mode: 'wxml' });
 
 /** 模块卸载时释放词法快照，重新注册后按需建立缓存。 */
 export function clearTagCache(): void {
   tagCache.clear();
-  cachedCharacters = 0;
-  cachedTags = 0;
 }
 
 /** 判断标签或属性名称字符，支持指令和事件前缀。 */
@@ -104,13 +108,26 @@ export function readTag(text: string, start: number): TagToken {
   return { name: text.slice(nameRange.start, nameRange.end), nameRange, closing, attributes, start, end: closed ? index + 1 : index, closed, selfClosing: text[index - 1] === '/' };
 }
 
+/** 完整结构消费者共用词法对象，超大文档继续按当前位置解析。 */
+export function sharedReadTag(text: string, start: number): TagToken {
+  if (text.length > 250_000) return readTag(text, start);
+  const snapshot = snapshotOf(text);
+  let lexical = tagCache.peek(snapshot);
+  if (!lexical) {
+    // 完整枚举才发布快照，提前退出的光标查询不会保存不完整标签列表。
+    for (const _tag of scanTags(text)) { /* 只建立完整词法快照。 */ }
+    lexical = tagCache.peek(snapshot);
+  }
+  if (!lexical?.tags) return readTag(text, start);
+  lexical.starts ??= new Map(lexical.tags.map((tag) => [tag.start, tag]));
+  return lexical.starts.get(start) ?? readTag(text, start);
+}
+
 /** 统一枚举真实标签，跳过注释、CDATA、处理指令、插值和 WXS 脚本内容。 */
 export function* scanTags(text: string): Generator<TagToken> {
-  const cached = tagCache.get(text);
-  if (cached) {
-    tagCache.delete(text);
-    tagCache.set(text, cached);
-    yield* cached;
+  const snapshot = snapshotOf(text), cached = tagCache.peek(snapshot);
+  if (cached?.tags) {
+    yield* cached.tags;
     return;
   }
   let parsed: TagToken[] | undefined = text.length <= 250_000 ? [] : undefined;
@@ -141,23 +158,7 @@ export function* scanTags(text: string): Generator<TagToken> {
     } else index++;
   }
   // 提前结束的扫描不会进入这里，避免把不完整结果当成完整文档。
-  if (parsed) {
-    const previous = tagCache.get(text);
-    if (previous) {
-      cachedCharacters -= text.length;
-      cachedTags -= previous.length;
-      tagCache.delete(text);
-    }
-    tagCache.set(text, parsed);
-    cachedCharacters += text.length;
-    cachedTags += parsed.length;
-    while (tagCache.size > 8 || cachedCharacters > 1_000_000 || cachedTags > 20_000) {
-      const oldest = tagCache.keys().next().value!;
-      cachedCharacters -= oldest.length;
-      cachedTags -= tagCache.get(oldest)!.length;
-      tagCache.delete(oldest);
-    }
-  }
+  tagCache.read(snapshot, () => ({ tags: parsed }));
 }
 
 /** 光标位于标签名称或属性时返回词法结果，未闭合标签支持末尾补全。 */

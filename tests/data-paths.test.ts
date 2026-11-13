@@ -88,6 +88,19 @@ test('连续新请求复用完整脚本图，取消不返回过期路径结果',
   assert.deepEqual(await graph.features.definition!.provide({ ...graph.request, cancellation: { isCancellationRequested: true } }), []);
 });
 
+test('普通函数和成员调用不读取项目，外置更新对象的简写字段仍可导航', async () => {
+  for (const call of ['look|up()', 'api.look|up()', 'api.lookup|()']) {
+    const graph = fixture(`import api from './external';Page({run(){${call};this.setData({enabled:true})}});`);
+    assert.deepEqual(await graph.features.definition!.provide(graph.request), []);
+    assert.deepEqual(await graph.features.completion!.provide(graph.request), []);
+    assert.equal(await graph.features.hover!.provide(graph.request), undefined);
+    assert.equal(graph.reads(), 0);
+  }
+  const graph = fixture(`const enabled=true;const patch={enabled|};Page({data:{enabled:false},run(){const self=this;self.setData(patch)}});`);
+  const targets = await graph.features.definition!.provide(graph.request);
+  assert.equal(targets[0]?.range.start, graph.request.document.text.indexOf('enabled:false'));
+});
+
 test('显式对象类型保留可空字段，初始化值不会缩窄后续更新的类型', async () => {
   const graph = fixture(`import type {User} from './model';Page({data:{user:{name:'甲'} as User},open(){this.setData({'user.na|me':null})}});`, { 'model.ts': `export interface User { /** 可空名称 */ name:string|null }`, 'tsconfig.json': '{"compilerOptions":{"strictNullChecks":true}}' });
   const item = (await graph.features.completion!.provide(graph.request))[0]!;

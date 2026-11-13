@@ -23,12 +23,21 @@ export interface FileReference {
   readonly implicitNamespace?: string;
 }
 
+/** 已确认可读取的候选允许解析器省去其后的低优先级包探测。 */
+export interface ProjectPathQuery {
+  readonly reference: string;
+  readonly from: string;
+  readonly knownCandidate?: string;
+}
+
 /** 单次查询的配置快照，避免语言模块自行解释构建配置。 */
 export interface ProjectFileResolver {
   /** 实际读取的配置与负向探测修订，用于调用方校验路径结果缓存。 */
   readonly dependencies?: readonly import('./index').WorkspaceDependency[];
   /** 按源码优先顺序返回候选 URI，不执行配置或构建项目。 */
-  candidates(reference: string, from: string, kind: FileReferenceKind): Promise<readonly string[]>;
+  candidates(reference: string, from: string, kind: FileReferenceKind, knownCandidate?: string): Promise<readonly string[]>;
+  /** 成批返回与输入同序的候选组，沿用逐项查询的优先级。 */
+  candidatesBatch?(queries: readonly ProjectPathQuery[], kind: FileReferenceKind): Promise<readonly (readonly string[])[]>;
   /** 返回本次候选实际使用的依赖，供并发模块分别缓存。 */
-  resolve?(reference: string, from: string, kind: FileReferenceKind): Promise<{ readonly candidates: readonly string[]; readonly dependencies: readonly import('./index').WorkspaceDependency[] }>;
+  resolve?(reference: string, from: string, kind: FileReferenceKind, knownCandidate?: string): Promise<{ readonly candidates: readonly string[]; readonly dependencies: readonly import('./index').WorkspaceDependency[] }>;
 }

@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { syntaxSource } from './parsed-source';
 import type { Definition, Hover, LanguageRequest, NavigationStep, TemplateExpression, WorkspaceReader, WorkspaceText } from '../../api';
 import { parse } from './template-values';
 import { reference } from './query';
@@ -6,16 +7,9 @@ import { ScriptProject, type ScriptOptions } from './project';
 import { declarationDocumentation } from './documentation';
 import { completionSite } from './completion';
 
-/** 直接注册只做语法定位，缓存按原文核对，不复用类型检查器修改过的节点。 */
-const sources = new Map<string, ts.SourceFile>();
-
 /** 小范围复用解析结果，连续导航不重复解析同一脚本。 */
 export function registrationSource(uri: string, text: string): ts.SourceFile {
-  let source = sources.get(uri);
-  if (source?.text !== text) source = ts.createSourceFile(uri, text, ts.ScriptTarget.Latest, true);
-  sources.delete(uri); sources.set(uri, source);
-  while (sources.size > 12 || [...sources.values()].reduce((size, item) => size + item.text.length, 0) > 4_000_000) sources.delete(sources.keys().next().value!);
-  return source;
+  return syntaxSource(uri, text);
 }
 
 /** 注册调用与既有语义入口保持一致，忽略未执行的函数体并识别导入别名。 */

@@ -3,14 +3,16 @@ import type { Disposable, NavigationStep, NavigationTracking } from '../../api';
 
 /** 追踪仅在主动说明请求中启用，最多保存二百条去重步骤。 */
 export function createNavigationTracking(): NavigationTracking & Disposable {
-  const scopes = new AsyncLocalStorage<{ steps: NavigationStep[]; seen: Set<string> }>();
+  const scopes = new AsyncLocalStorage<{ steps: NavigationStep[]; seen: Set<string>; issuesOnly: boolean }>();
   return {
     /** 是否处于当前异步请求的说明作用域。 */
     get active() { return scopes.getStore() !== undefined; },
+    /** 完整调用链仍由显式导航说明收集。 */
+    get issuesOnly() { return scopes.getStore()?.issuesOnly ?? false; },
     /** 解析器可在缓存和异步读取路径中使用同一记录端口。 */
     record(step) {
       const scope = scopes.getStore();
-      if (!scope) return;
+      if (!scope || scope.issuesOnly && step.code !== 'budget' && step.code !== 'error') return;
       const key = JSON.stringify([step.code, step.message, step.uri]);
       if (scope.seen.has(key)) return;
       if (scope.steps.length >= 200) {
@@ -26,8 +28,8 @@ export function createNavigationTracking(): NavigationTracking & Disposable {
       scope.seen.add(key); scope.steps.push(step);
     },
     /** AsyncLocalStorage 隔离并发和嵌套说明，不污染后台诊断。 */
-    capture: (provide) => {
-      const scope = { steps: [] as NavigationStep[], seen: new Set<string>() };
+    capture: (provide, mode) => {
+      const scope = { steps: [] as NavigationStep[], seen: new Set<string>(), issuesOnly: mode === 'issues' };
       return scopes.run(scope, async () => ({ value: await provide(), steps: scope.steps }));
     },
     /** 卸载后释放异步作用域。 */

@@ -45,9 +45,9 @@ exports.run = async function run() {
   await require('./structure-host.cjs').run();
   assert.equal(require.cache[compiler], undefined, '基本 WXML 编辑和高亮不应初始化 TypeScript');
   await require('./components-host.cjs').run(extension);
-  assert.ok(require.cache[compiler], '组件源码查询应按需加载内置 TypeScript 编译器');
+  assert.equal(require.cache[compiler], undefined, '组件源码查询应在线程内加载编译器，不占用主宿主');
   await require('./structure-host.cjs').checkDiagnostics();
-  assert.equal(Object.keys(require.cache).filter((filename) => filename === compiler).length, 1, '所有解析模块共用同一编译器实例');
+  assert.equal(Object.keys(require.cache).filter((filename) => filename === compiler).length, 0, '语义检查继续保持编译器在线程内复用');
   await require('./resolution-host.cjs').run();
   await require('./semantic-host.cjs').run();
 
@@ -236,6 +236,8 @@ exports.run = async function run() {
   await vscode.workspace.applyEdit(restore);
   console.log('既有语言功能宿主检查已完成，开始原生提取预览应用验收。');
   await require('./refactor-host.cjs').run();
+  await require('./style-hover-host.cjs').run();
+  await require('./history-hints-host.cjs').run();
   console.log('真实 VS Code 宿主验证通过：WXML 变量与事件原声明注释、独立 WXML 首跳 data 字段、逐层 F12、TS 解构与工厂依赖链、未保存传参及声明同步，以及既有 WXML/CSS 能力。');
   if (process.env.MINIAPP_HOST_COMPLETION) await require('node:fs/promises').writeFile(process.env.MINIAPP_HOST_COMPLETION, 'passed\n');
 };

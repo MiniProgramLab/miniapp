@@ -1,6 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import type { Cancellation, LanguageRequest, LanguageResult, Logger, WorkspaceDependency, WorkspaceReader } from '../../api';
-import type { ComputeChange, ComputeRead, ComputeReadReply, ComputeReady, ComputeReply, ComputeRequest, ComputeSettings } from '../../compute-protocol';
+import type { ComputeChange, ComputeRead, ComputeReadReply, ComputeReady, ComputeReply, ComputeRequest, ComputeSettings, ComputeWireRequest } from '../../compute-protocol';
 import { createMessageBatch } from './message-batch';
 
 /** 每次查询保留宿主修订与共享取消位，不跨请求借用文件版本。 */
@@ -24,6 +24,8 @@ export class ComputeTransport {
   private worker: Worker | undefined;
   private readonly jobs = new Map<number, Pending>();
   private readonly versions = new Map<string, string>();
+  /** 文档槽只属于当前线程，按最近使用顺序替换。 */
+  private readonly documents: { snapshot: ComputeRequest['document']; used: number }[] = [];
   private readonly scopes = new WeakMap<object, number>();
   private serial = 0;
   private generation = 0;
@@ -54,6 +56,7 @@ export class ComputeTransport {
   private fail(worker: Worker, error: Error): void {
     if (this.worker !== worker) return;
     this.worker = undefined;
+    this.documents.length = 0;
     if (++this.failures >= 2) this.failedUntil = Date.now() + 5000;
     for (const job of this.jobs.values()) job.reject(error);
     this.jobs.clear(); this.stopTimer();
@@ -111,8 +114,9 @@ export class ComputeTransport {
     }
     try {
       const uri = String(message.args[0]);
-      const before = reader.revision?.(uri);
-      if (before !== undefined && !job.dependencies.has(uri)) job.dependencies.set(uri, before);
+      const dependency = message.method === 'findFiles' ? (message.args[3] as { root?: string } | undefined)?.root ?? reader.root(uri) ?? uri : uri;
+      const before = reader.revision?.(dependency);
+      if (before !== undefined && !job.dependencies.has(dependency)) job.dependencies.set(dependency, before);
       const provide = async (): Promise<unknown> => {
         if (message.method === 'read') return reader.read(uri);
         if (message.method === 'directory') return reader.directory?.(uri) ?? false;
@@ -122,11 +126,7 @@ export class ComputeTransport {
       const result = reader.capture ? await reader.capture(provide) : { value: await provide(), dependencies: [] };
       if (worker !== this.worker) return;
       const dependencies = new Map(result.dependencies.map((item) => [item.uri, item.revision]));
-      if (before !== undefined) dependencies.set(uri, before);
-      if (message.method === 'findFiles') {
-        const root = (message.args[3] as { root?: string } | undefined)?.root ?? reader.root(uri);
-        if (root && reader.revision && !dependencies.has(root)) dependencies.set(root, reader.revision(root));
-      }
+      if (before !== undefined) dependencies.set(dependency, before);
       for (const [key, version] of dependencies) {
         if (!job.dependencies.has(key)) job.dependencies.set(key, version);
         if (!reader.revision || reader.revision(key) === version) this.versions.set(key, version);
@@ -185,6 +185,23 @@ export class ComputeTransport {
     return value;
   }
 
+  /** 重复快照只传槽号；同版本不同草稿仍传全文，超大文本不驻留。 */
+  private send(worker: Worker, message: ComputeRequest): void {
+    const document = message.document;
+    if (!document.text.length || document.text.length > 2_000_000) { worker.postMessage(message); return; }
+    let slot = this.documents.findIndex(({ snapshot }) => snapshot.uri === document.uri);
+    const previous = this.documents[slot];
+    if (previous && previous.snapshot.version === document.version && previous.snapshot.languageId === document.languageId
+      && previous.snapshot.unversioned === document.unversioned && previous.snapshot.text === document.text) {
+      worker.postMessage({ ...message, document: slot } satisfies ComputeWireRequest);
+      previous.used = message.id; return;
+    }
+    if (slot < 0) slot = this.documents.length < 4 ? this.documents.length
+      : this.documents.reduce((oldest, item, i, all) => item.used < all[oldest]!.used ? i : oldest, 0);
+    worker.postMessage({ ...message, slot } satisfies ComputeWireRequest);
+    this.documents[slot] = { snapshot: document, used: message.id };
+  }
+
   /** 依赖在执行途中变化时重试，持续变化时交给同一语义实现重新查询。 */
   async query<T>(method: string, request: LanguageRequest, args: unknown[] = [], fallback?: (request: LanguageRequest) => LanguageResult<T>): Promise<Computed<T>> {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -195,7 +212,9 @@ export class ComputeTransport {
         worker.postMessage({ kind: 'change', uri, change: 'content' }); this.versions.set(uri, reader.revision(uri));
       }
       const dependencies = new Map<string, string>();
-      for (const uri of [request.document.uri, ...this.host.roots()]) if (reader.revision) dependencies.set(uri, reader.revision(uri));
+      const roots = this.host.roots();
+      // 路径查询用入口 URI 定位配置，文件内容只在解析器实际读取时计入依赖。
+      for (const uri of method === 'path' ? roots : [request.document.uri, ...roots]) if (reader.revision) dependencies.set(uri, reader.revision(uri));
       const cancellation = new Int32Array(new SharedArrayBuffer(4)), id = ++this.serial;
       let scope: number | undefined;
       if (request.analysisScope) {
@@ -204,11 +223,12 @@ export class ComputeTransport {
       }
       const message: ComputeRequest = { kind: 'query', id, method, args, document: request.document,
         offset: request.offset,
-        cancellation: cancellation.buffer as SharedArrayBuffer, roots: this.host.roots(), settings: this.settings(request, args),
+        cancellation: cancellation.buffer as SharedArrayBuffer, roots, settings: method === 'path' ? {} : this.settings(request, args),
         baseline: [...dependencies].map(([uri, revision]) => ({ uri, revision })),
         deferCompletionDetails: !!request.deferCompletionDetails, navigation: !!reader.navigation?.active, ...(scope === undefined ? {} : { scope }) };
       const reply = await new Promise<ComputeReply>((resolve, reject) => {
-        this.jobs.set(id, { request, cancellation, dependencies, resolve, reject }); this.poll(); worker.postMessage(message);
+        this.send(worker, message);
+        this.jobs.set(id, { request, cancellation, dependencies, resolve, reject }); this.poll();
       });
       if (reply.error) throw new Error(reply.error);
       for (const item of reply.dependencies) if (!dependencies.has(item.uri)) dependencies.set(item.uri, item.revision);

@@ -25,6 +25,8 @@ export interface StyleSymbol {
   readonly kind: SymbolKind;
   readonly range: TextRange;
   readonly scope: Scope;
+  /** !global 改变可见范围，原声明作用域仍用于判断动态赋值。 */
+  readonly declarationScope?: Scope;
 }
 
 /** 模块边保存引用区间、命名空间与转发可见性。 */
@@ -34,6 +36,8 @@ export interface ImportEdge {
   readonly range: TextRange;
   readonly scope: Scope;
   readonly namespace: string;
+  /** 重命名引用目标时需要保留原默认命名空间。 */
+  readonly implicitNamespace?: true;
   readonly prefix: string;
   readonly show?: readonly string[];
   readonly hide?: readonly string[];
@@ -55,6 +59,13 @@ export interface SymbolReference {
   readonly kind: SymbolKind;
   readonly range: TextRange;
   readonly namespace?: string;
+}
+
+/** 悬浮和定义跳转共用导入上下文，混入求值可指定调用时的全局环境。 */
+export interface StyleLookupContext {
+  readonly globalOffset?: number;
+  readonly deferred?: boolean;
+  readonly environment?: { readonly index: StyleIndex; readonly offset: number };
 }
 
 /** 仅配置静态路径和解析预算，不运行工作区中的构建配置。 */

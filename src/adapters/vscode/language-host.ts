@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import type { CheckProvider, CodeAction, Completion, Definition, LanguageHost, LanguageRequest, LanguageResult, Logger, NavigationReport, OutlineSymbol, TextEdit, TextRange, WorkspaceDependency, WorkspaceReader } from '../../api';
 import { DisposableStore } from '../../core/disposable-store';
 import { registerAutoInsertion } from './auto-insertion';
+import { createDiagnosticDependencies } from './diagnostic-dependencies';
 
 /** 将偏移区间转换为编辑器范围。 */
 function toRange(document: vscode.TextDocument, range: TextRange): vscode.Range {
@@ -373,7 +374,7 @@ export function createLanguageHost(logger: Logger, reader?: WorkspaceReader): La
           resources.add({ dispose: () => checkers.delete(plugin.id) });
           const collection = resources.add(vscode.languages.createDiagnosticCollection(plugin.id));
           const pending = new Map<string, { source: vscode.CancellationTokenSource; timer: ReturnType<typeof setTimeout>; document: vscode.TextDocument; running: boolean }>();
-          const dependencies = new Map<string, readonly WorkspaceDependency[]>();
+          const dependencies = createDiagnosticDependencies(reader);
           const versions = new Map<string, number>();
           /** 后台只跟随可见编辑器，可通过设置恢复所有打开文档检查。 */
           const eligible = (document: vscode.TextDocument): boolean => !document.isClosed && (vscode.workspace.getConfiguration('miniprogramlab.miniapp.performance', document.uri).get<string>('diagnosticScope', 'visible') === 'opened' || vscode.window.visibleTextEditors.some((editor) => editor.document === document));
@@ -405,7 +406,7 @@ export function createLanguageHost(logger: Logger, reader?: WorkspaceReader): La
               }
               if (result) {
                 versions.set(uri, version);
-                if (result.dependencies.length) dependencies.set(uri, result.dependencies); else dependencies.delete(uri);
+                dependencies.update(uri, result.dependencies);
                 collection.set(document.uri, result.value.map((item) => {
                 const diagnostic = new vscode.Diagnostic(toRange(document, item.range), item.message, item.severity === 'error' ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
                 if (item.code) diagnostic.code = item.code;
@@ -423,44 +424,42 @@ export function createLanguageHost(logger: Logger, reader?: WorkspaceReader): La
           resources.add({ dispose: () => deferDiagnostics.delete(defer) });
           resources.add(vscode.window.onDidChangeVisibleTextEditors(() => {
             for (const document of vscode.workspace.textDocuments) {
-              const uri = document.uri.toString(), own = dependencies.get(uri);
-              if (!eligible(document)) { cancel(uri); collection.delete(document.uri); dependencies.delete(uri); versions.delete(uri); }
-              else if (!pending.has(uri) && (versions.get(uri) !== document.version || own?.some((dependency) => reader?.revision?.(dependency.uri) !== dependency.revision))) schedule(document);
+              const uri = document.uri.toString();
+              if (!eligible(document)) { cancel(uri); collection.delete(document.uri); dependencies.update(uri, []); versions.delete(uri); }
+              else if (!pending.has(uri) && (versions.get(uri) !== document.version || dependencies.stale(uri))) schedule(document);
             }
           }));
           resources.add(vscode.workspace.onDidOpenTextDocument(schedule));
-          if (reader?.onDidChange) resources.add(reader.onDidChange((uri) => {
+          if (reader?.onDidChange) resources.add(reader.onDidChange((uri, kind) => {
+            const affected = uri && kind !== 'configuration' ? dependencies.affected(uri, kind !== 'content') : undefined;
             for (const document of vscode.workspace.textDocuments) {
-              if (!eligible(document)) {
-                if (!uri) { const hidden = document.uri.toString(); cancel(hidden); collection.delete(document.uri); dependencies.delete(hidden); versions.delete(hidden); }
-                continue;
-              }
-              const own = dependencies.get(document.uri.toString());
-              if (!uri || document.uri.toString() === uri || own?.some((dependency) => reader.revision?.(dependency.uri) !== dependency.revision) || !own && !pending.has(document.uri.toString())) schedule(document);
+              const owner = document.uri.toString();
+              if (!affected && !eligible(document)) { cancel(owner); collection.delete(document.uri); dependencies.update(owner, []); versions.delete(owner); }
+              else if (!affected || owner === uri || affected.has(owner) || !dependencies.has(owner) && !pending.has(owner)) schedule(document);
             }
           }));
+          /** 没有文件事件的宿主无法定位其他失效资源，继续完整核验。 */
+          const refreshConsumers = (changed: vscode.TextDocument, ancestors: boolean): void => {
+            if (!diagnostics.dependencyLanguages?.includes(changed.languageId)) return;
+            const affected = reader?.onDidChange ? dependencies.affected(changed.uri.toString(), ancestors) : undefined;
+            for (const document of vscode.workspace.textDocuments) {
+              if (document === changed) continue;
+              const owner = document.uri.toString();
+              if (!dependencies.has(owner) || (affected ? affected.has(owner) : dependencies.stale(owner))) schedule(document);
+            }
+          };
           resources.add(vscode.workspace.onDidChangeTextDocument((event) => {
             if (!event.contentChanges.length) return;
             schedule(event.document);
-            if (diagnostics.dependencyLanguages?.includes(event.document.languageId)) {
-              for (const document of vscode.workspace.textDocuments) {
-                if (document === event.document || !eligible(document)) continue;
-                const own = dependencies.get(document.uri.toString());
-                if (!own || own.some((dependency) => reader?.revision?.(dependency.uri) !== dependency.revision)) schedule(document);
-              }
-            }
+            refreshConsumers(event.document, false);
           }));
           resources.add(vscode.workspace.onDidCloseTextDocument((document) => {
             const uri = document.uri.toString();
             cancel(uri);
             collection.delete(document.uri);
-            dependencies.delete(uri);
+            dependencies.update(uri, []);
             versions.delete(uri);
-            if (diagnostics.dependencyLanguages?.includes(document.languageId)) for (const opened of vscode.workspace.textDocuments) {
-              if (!eligible(opened)) continue;
-              const own = dependencies.get(opened.uri.toString());
-              if (!own || own.some((dependency) => reader?.revision?.(dependency.uri) !== dependency.revision)) schedule(opened);
-            }
+            refreshConsumers(document, true);
           }));
           resources.add({ dispose: () => { for (const uri of pending.keys()) cancel(uri); dependencies.clear(); versions.clear(); } });
           for (const document of vscode.workspace.textDocuments) schedule(document);
@@ -526,7 +525,17 @@ export function createLanguageHost(logger: Logger, reader?: WorkspaceReader): La
             async provideHover(document, position, token) {
               const result = await foreground(() => invoke(document, token, () => active, logger, `[${plugin.id}] 悬浮`,
                 () => hover.provide(toRequest(document, position, token))));
-              return result ? new vscode.Hover(toMarkdown([result.title + (result.type ? ': ' + result.type : ''), result.description].filter(Boolean).join('\n\n')), toRange(document, result.range)) : undefined;
+              if (!result) return undefined;
+              const markdown = toMarkdown([result.title + (result.type ? ': ' + result.type : ''), result.description].filter(Boolean).join('\n\n'));
+              for (const block of result.code ?? []) {
+                if (block.caption) markdown.appendText('\n\n' + block.caption);
+                // 围栏长于源码中的所有反引号，源码无法提前结束代码块。
+                let fenceLength = 3;
+                for (const match of block.value.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1);
+                const fence = '`'.repeat(fenceLength);
+                markdown.appendMarkdown('\n\n' + fence + (/^[\w+-]+$/.test(block.language) ? block.language : 'text') + '\n' + block.value + '\n' + fence + '\n');
+              }
+              return new vscode.Hover(markdown, toRange(document, result.range));
             },
           }));
         }

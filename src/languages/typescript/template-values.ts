@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { syntaxSource } from './parsed-source';
 import type { Definition, TemplateScope } from '../../api';
 import type { Values, Value } from './values';
 
@@ -18,7 +19,7 @@ export interface TemplateTransfer {
 
 /** 将模板表达式解析为独立语法树，不加入用户工程。 */
 export function parse(text: string): ts.SourceFile {
-  return ts.createSourceFile('expression.ts', `(${text})`, ts.ScriptTarget.Latest, true);
+  return syntaxSource('expression.ts', `(${text})`, undefined, text);
 }
 
 /** 包装模板内的字面量和对象，保留其定义位置。 */

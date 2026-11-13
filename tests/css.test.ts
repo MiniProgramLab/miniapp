@@ -4,7 +4,7 @@ import type { Definition, Disposable, LanguageRequest, WorkspaceReader } from '.
 import { createCssModule } from '../src/languages/css';
 import { createWxmlPlugin } from '../src/languages/wxml';
 import type { CssOptions } from '../src/languages/css/types';
-import { parseStylesheet } from '../src/languages/css/parser';
+import { clearStylesheetCache, parseStylesheet } from '../src/languages/css/parser';
 
 /** 在内存中构造引用图，光标用竖线标记，不依赖真实文件系统。 */
 function fixture(files: Record<string, string>, entry: string, options: CssOptions = {}) {
@@ -47,6 +47,44 @@ test('循环和菱形导入不会无限解析或重复返回定义', async () =>
 test('SCSS use 和多层 forward 穿透到 partial，支持别名及目录入口', async () => {
   const graph = fixture({ 'index.scss': '@use "theme" as ui; x { color: ui.$br|and; }', 'theme/_index.scss': '@forward "palette";', 'theme/_palette.scss': '@forward "tokens";', 'theme/_tokens.scss': '$brand: red;' }, 'index.scss');
   assert.deepEqual(await graph.targets(), ['theme/_tokens.scss:$brand']);
+});
+
+test('文件操作保留样式路径原文，仅默认 Sass 模块携带命名空间', () => {
+  const cases = [
+    ['scss', '@use "./_theme.scss" with ($brand:red); @use "./other" /* 注释 */ as theme; @use "./all" as *; @forward "./exports";', ['theme', undefined, undefined, undefined]],
+    ['less', '@import (reference) "base.less"; @import url(./layout.css);', [undefined, undefined]],
+    ['wxss', '@import "./中文.wxss";', [undefined]],
+    ['css', '@import url("./a.css") screen; @import "./b.css";', [undefined, undefined]],
+  ] as const;
+  for (const [language, text, expected] of cases) {
+    const file = 'style.' + language;
+    const { css, request } = fixture({ [file]: text }, file);
+    const references = css.references(request);
+    assert.deepEqual(references.map((item) => item.implicitNamespace), expected);
+    for (const item of references) assert.equal(item.reference, text.slice(item.range.start, item.range.end));
+  }
+});
+
+test('多文件样式复用语法结构，各请求仍携带当前版本和自己的方言', () => {
+  clearStylesheetCache();
+  const uri = 'memfs://host/styles/index.scss', text = '$brand:red;.page{color:$brand}';
+  const first = parseStylesheet(uri, { text, version: 1 }, 'scss');
+  for (let i = 0; i < 96; i++) parseStylesheet('memfs://host/styles/part' + i + '.scss', { text: '$value:red;.item{color:$value}' });
+  const next = parseStylesheet(uri, { text, version: 2 }, 'scss');
+  assert.equal(next.tokens, first.tokens);
+  assert.equal(next.imports, first.imports);
+  assert.equal(next.version, 2);
+  assert.equal(first.version, 1);
+  const css = parseStylesheet(uri, { text, version: 2 }, 'css');
+  assert.notEqual(css.tokens, first.tokens);
+  assert.ok(first.symbols.some((symbol) => symbol.kind === 'variable'));
+  assert.ok(!css.symbols.some((symbol) => symbol.kind === 'variable'));
+  const edited = parseStylesheet(uri, { text: '\n' + text, version: 2 }, 'scss');
+  assert.notEqual(edited.tokens, first.tokens);
+  assert.equal(first.tokens[0]!.start, 0);
+  assert.equal(edited.tokens[0]!.start, 1);
+  clearStylesheetCache();
+  assert.notEqual(parseStylesheet(uri, { text }, 'scss').tokens, first.tokens);
 });
 
 test('样式深度限制按导入层数终止，取消限制后仍能找到深层声明', async () => {

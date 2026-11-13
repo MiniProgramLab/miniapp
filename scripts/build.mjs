@@ -1,6 +1,6 @@
 import { build, context } from 'esbuild';
 import { fileURLToPath } from 'node:url';
-import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { generateArchitecture, watchArchitecture } from './architecture.mjs';
@@ -17,7 +17,7 @@ const libraryDirectory = new URL('../dist/typescript-lib/', import.meta.url);
 const licenseDirectory = new URL('../dist/licenses/', import.meta.url);
 await mkdir(libraryDirectory, { recursive: true });
 await mkdir(licenseDirectory, { recursive: true });
-for (const file of ['lib.es5.d.ts', 'lib.decorators.d.ts', 'lib.decorators.legacy.d.ts']) {
+for (const file of (await readdir(path.join(typescriptRoot, 'lib'))).filter((name) => /^lib\.(?:es\d|esnext|decorators).*\.d\.ts$/.test(name))) {
   await copyFile(path.join(typescriptRoot, 'lib', file), new URL(file, libraryDirectory));
 }
 for (const file of ['LICENSE.txt', 'ThirdPartyNoticeText.txt']) {

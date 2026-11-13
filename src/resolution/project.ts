@@ -111,8 +111,9 @@ class ProjectResolver implements ProjectFileResolver {
   }
 
   /** 解析链独立记录包探测，避免并发导入互相扩大失效范围。 */
-  async resolve(reference: string, from: string, kind: FileReferenceKind) {
-    const result = this.reader.capture ? await this.reader.capture(() => this.candidates(reference, from, kind)) : { value: await this.candidates(reference, from, kind), dependencies: this.dependencies };
+  async resolve(reference: string, from: string, kind: FileReferenceKind, knownCandidate?: string) {
+    const provide = () => this.candidates(reference, from, kind, knownCandidate);
+    const result = this.reader.capture ? await this.reader.capture(provide) : { value: await provide(), dependencies: this.dependencies };
     const dependencies = new Map(result.dependencies.map((item) => [item.uri, this.revisions.get(item.uri) ?? item.revision]));
     for (const item of this.profileDependencies) if (!dependencies.has(item.uri)) dependencies.set(item.uri, item.revision);
     return { candidates: result.value, dependencies: [...dependencies].map(([uri, revision]) => ({ uri, revision })) };
@@ -311,7 +312,7 @@ class ProjectResolver implements ProjectFileResolver {
   }
 
   /** 按别名和复制规则还原源码；缺失的候选由具体语言按自身规则探测。 */
-  async candidates(reference: string, from: string, kind: FileReferenceKind): Promise<readonly string[]> {
+  async candidates(reference: string, from: string, kind: FileReferenceKind, knownCandidate?: string): Promise<readonly string[]> {
     if (this.cancellation?.isCancellationRequested) return [];
     if (!reference) return [];
     if (/[#$@]\{/.test(reference)) { this.reader.navigation?.record({ code: 'dynamic', message: '路径包含运行时表达式，无法静态确定文件：' + reference }); return []; }
@@ -346,7 +347,9 @@ class ProjectResolver implements ProjectFileResolver {
       else if (kind !== 'script') bases.push(path.resolve(path.dirname(decodeURIComponent(new URL(from).pathname)), normalized));
       if (/^@\//.test(normalized) && !profile.aliases.some((alias) => alias.name === '@' || alias.name.startsWith('@/'))) this.reader.navigation?.record({ code: 'alias', message: '未识别到 @/ 对应的路径别名；请检查当前工程的 tsconfig paths 或静态构建别名。', uri: from });
       if (kind === 'style') for (const include of profile.includes) bases.push(path.resolve(include, normalized));
-      if ((!normalized.startsWith('.') && !normalized.startsWith('/') && !bases.length) || kind === 'style' || kind === 'component') bases.push(...await this.packages(normalized, from, kind));
+      // 已知目标排在包入口之前时，仍完整展开其前面的别名和源码映射。
+      const known = knownCandidate !== undefined && bases.some((base) => uriAt(from, base) === knownCandidate);
+      if (!known && ((!normalized.startsWith('.') && !normalized.startsWith('/') && !bases.length) || kind === 'style' || kind === 'component')) bases.push(...await this.packages(normalized, from, kind));
     }
     const result: string[] = [];
     for (const base of bases) {

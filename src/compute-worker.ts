@@ -1,8 +1,8 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { Cancellation, LanguageRequest, NavigationStep, WorkspaceDependency, WorkspaceReader } from './api';
+import type { Cancellation, FileReferenceKind, LanguageRequest, NavigationStep, ProjectPathQuery, WorkspaceDependency, WorkspaceReader } from './api';
 import type { ScriptSettings } from './api/compute';
-import type { ComputeChange, ComputePrepare, ComputeRead, ComputeReadReply, ComputeReply, ComputeRequest } from './compute-protocol';
+import type { ComputeChange, ComputePrepare, ComputeRead, ComputeReadReply, ComputeReply, ComputeRequest, ComputeWireRequest } from './compute-protocol';
 import { createWorkspaceRevisions, workspaceRevisionKey } from './core/workspace-revisions';
 import { createCheckpoint } from './core/cooperative';
 import { createDependencyTracking } from './adapters/vscode/dependency-tracking';
@@ -11,6 +11,7 @@ import type { WorkerFileSnapshot } from './adapters/worker/file-cache';
 import { createMessageBatch } from './adapters/worker/message-batch';
 import { createScriptResolver, createComponentScriptResolver, createDataPathPlugin, createScriptNavigationPlugin, createWxsPlugin, prepareScriptCompiler } from './languages/typescript';
 import { createProjectFileResolver, createFileNavigationPlugin, createRouteDocumentResolver } from './resolution';
+import { createHistoryServices } from './history-service';
 
 /** 并发语义查询独立保存文档、设置、取消及说明步骤。 */
 interface Job { message: ComputeRequest; request: LanguageRequest; steps: NavigationStep[] }
@@ -26,6 +27,8 @@ const callbacks = new Map<string, { fn: (cancellation: Cancellation) => unknown;
 /** 同一查询的详情闭包共用文档，只按批次计入保留文本。 */
 const callbackGroups = new Map<number, number>();
 const scopes = new Map<number, object>();
+/** 同步取出本次快照，使在途请求不受后续槽位替换影响。 */
+const documents: ComputeRequest['document'][] = [];
 let serial = 0, callbackSerial = 0, callbackWeight = 0, epoch = 0;
 
 /** 同一本地修订只能对应一个宿主版本，无事件宿主也不能混用并发快照。 */
@@ -53,7 +56,8 @@ function fetch(method: ComputeRead['method'], args: unknown[]): Promise<WorkerFi
   const current = job(), id = ++serial;
   const before = new Map<string, string>();
   const directory = method === 'findFiles' ? (args[3] as { root?: string } | undefined)?.root ?? root(String(args[0])) : undefined;
-  for (const uri of [String(args[0]), directory].filter((uri): uri is string => !!uri)) before.set(workspaceRevisionKey(uri), revisions.revision(uri));
+  const uri = directory ?? String(args[0]);
+  before.set(workspaceRevisionKey(uri), revisions.revision(uri));
   return new Promise((resolve, reject) => { reads.set(id, { resolve, reject, before }); send({ kind: 'read', id, job: current.message.id, method, args }); });
 }
 
@@ -90,12 +94,13 @@ const components = createComponentScriptResolver(reader, (uri) => settings('comp
 const context = { logger: { info() {}, error() {} }, subscriptions: { add: <T>(resource: T): T => resource } };
 const syntax = createRouteDocumentResolver();
 const services: Record<string, unknown> = {
+  history: createHistoryServices(reader, (uri) => settings('history', uri)),
   script: scripts, component: components,
   dataPath: createDataPathPlugin(reader, (uri) => settings('dataPath', uri)).setup(context),
   navigation: createScriptNavigationPlugin(reader, undefined, undefined, (uri) => settings('navigation', uri)).setup(context),
   wxs: createWxsPlugin(reader, (uri) => settings('wxs', uri)).setup(context),
   fileNavigation: createFileNavigationPlugin(reader).setup(context),
-  document: { manifest: (_request: LanguageRequest, uri: string, text: string) => syntax.manifest(uri, text), accesses: (request: LanguageRequest) => syntax.accesses(request) },
+  document: { manifest: ({ document }: LanguageRequest) => syntax.manifest(document.uri, document.text), accesses: (request: LanguageRequest) => syntax.accesses(request) },
 };
 /** 路径解析实例按公开句柄复用，取消始终取当前请求。 */
 const paths = new Map<number, import('./api').ProjectFileResolver>();
@@ -125,14 +130,28 @@ async function execute(message: ComputeRequest): Promise<unknown> {
     return callback?.epoch === epoch ? callback.fn(job().request.cancellation) : undefined;
   }
   if (message.method === 'path') {
-    const [id, reference, from, kind] = message.args as [number, string, string, import('./api').FileReferenceKind];
+    const [id, queries, kind] = message.args as [number, readonly ProjectPathQuery[], FileReferenceKind];
     let resolver = paths.get(id);
     if (!resolver) {
       const cancellation = { get isCancellationRequested() { return job().request.cancellation.isCancellationRequested; } };
       resolver = createProjectFileResolver(reader, message.document.uri, cancellation); paths.set(id, resolver);
       while (paths.size > 128) paths.delete(paths.keys().next().value!);
     }
-    return resolver.resolve!(reference, from, kind);
+    const candidates: (readonly string[])[] = [], dependencies = new Map<string, string>();
+    for (const item of queries) {
+      if (job().request.cancellation.isCancellationRequested) return [];
+      const result = await resolver.resolve!(item.reference, item.from, kind, item.knownCandidate);
+      candidates.push(result.candidates);
+      for (const dependency of result.dependencies) if (!dependencies.has(dependency.uri)) dependencies.set(dependency.uri, dependency.revision);
+    }
+    // 已缓存的项目配置也属于本次路径查询，回传前核对首次读取时的修订。
+    for (const [uri, revision] of dependencies) {
+      if (tracking.observe(uri) !== revision) {
+        paths.delete(id);
+        throw new Error('路径配置在解析期间发生变化。');
+      }
+    }
+    return candidates;
   }
   const names = message.method.split('.');
   let service: unknown = services;
@@ -178,11 +197,16 @@ async function query(message: ComputeRequest): Promise<void> {
 }
 
 /** 文件变化在同一消息端口顺序处理，旧图按既有修订规则失效。 */
-function receive(message: ComputeRequest | ComputePrepare | ComputeChange | ComputeReadReply): void {
+function receive(message: ComputeWireRequest | ComputePrepare | ComputeChange | ComputeReadReply): void {
   if (message.kind === 'prepare') {
     void prepareScriptCompiler().then(() => port.postMessage({ kind: 'ready' }), (error) => port.postMessage({ kind: 'ready', error: String(error) })); return;
   }
-  if (message.kind === 'query') { void query(message); return; }
+  if (message.kind === 'query') {
+    const document = typeof message.document === 'number' ? documents[message.document] : message.document;
+    if (!document) throw new Error('语义线程文档槽未初始化。');
+    if (message.slot !== undefined) documents[message.slot] = document;
+    void query({ ...message, document }); return;
+  }
   if (message.kind === 'change') {
     epoch++; scopes.clear();
     if (!message.uri || message.change === 'configuration') { revisions.invalidate(); versions.clear(); paths.clear(); }
@@ -206,7 +230,7 @@ function receive(message: ComputeRequest | ComputePrepare | ComputeChange | Comp
   pending.resolve({ value: message.value, dependencies: [...dependencies].map(([uri, revision]) => ({ uri, revision })), stale: message.stale });
 }
 /** 批内响应按原顺序分派，每条读取仍保留自己的调用者和修订。 */
-port.on('message', (message: ComputeRequest | ComputePrepare | ComputeChange | ComputeReadReply | ComputeReadReply[]) => {
+port.on('message', (message: ComputeWireRequest | ComputePrepare | ComputeChange | ComputeReadReply | ComputeReadReply[]) => {
   if (Array.isArray(message)) for (const item of message) receive(item);
   else receive(message);
 });

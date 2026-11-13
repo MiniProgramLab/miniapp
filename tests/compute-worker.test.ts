@@ -7,6 +7,9 @@ import { createDependencyTracking } from '../src/adapters/vscode/dependency-trac
 import { createComputeServices } from '../src/compute-services';
 import { createScriptResolver, createComponentScriptResolver, createDataPathPlugin, createWxsPlugin } from '../src/languages/typescript';
 import { createProjectFileResolver } from '../src/resolution';
+import { createTemplateResolver, componentContexts } from '../src/languages/wxml/template-project';
+import { templateDiagnostics } from '../src/languages/wxml/checks';
+import { createCssModule } from '../src/languages/css';
 
 /** 使用真实构建线程和虚拟文件系统，核对线程边界与原始语义。 */
 function fixture(input: Record<string, string>, events = false) {
@@ -44,6 +47,62 @@ function fixture(input: Record<string, string>, events = false) {
   };
   return { root, reader, documents, compute, request, change, draft, errors };
 }
+
+test('分批诊断与逐项结果和坐标一致，含模板传参、循环、事件与 WXS', async () => {
+  const text = '<wxs module="kit">module.exports.get=function(x){return x}</wxs><template name="row">{{ok}} {{absent}}</template>'
+    + '<template is="row" data="{{ok:title}}"/><view wx:for="{{rows}}">{{item.label}} {{kit.get(title)}}</view>'
+    + '<view bindtap="missing">{{typo}}</view>'.repeat(36);
+  const graph = fixture({ 'page.wxml': text, 'page.ts': "Page({data:{rows:[{label:'一'}],title:'甲'}});" }, true);
+  try {
+    const request = { ...graph.request('page.wxml', 0), analysisScope: {} };
+    const single = createTemplateResolver(graph.reader, createScriptResolver(graph.reader));
+    const expected = await templateDiagnostics(request, { resolve: single.resolve, analyze: single.analyze! });
+    assert.ok(expected.some((item) => item.code === 'unknown-handler'));
+    assert.ok(expected.some((item) => text.slice(item.range.start, item.range.end) === 'absent'));
+    assert.deepEqual(await templateDiagnostics(request, createTemplateResolver(graph.reader, graph.compute.scripts)), expected);
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('模板导入和样式目录按依赖失效，改前缀复用结果，改别名或样式立即生效', async () => {
+  const config = (folder: string) => JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { 'parts/*': [folder + '/*'] } } });
+  const caller = '<import src="parts/item"/><template is="item" data="{{title:label}}"/>';
+  const template = '<template name="item">{{title}}</template>';
+  const graph = fixture({ 'page.wxml': caller, 'one/item.wxml': template, 'two/item.wxml': template, 'tsconfig.json': config('one'),
+    'page.scss': '@import "./common"; .local {}', '_common.scss': '.local-first {}' }, true);
+  let paths = 0, reads = 0;
+  const reader: WorkspaceReader = { ...graph.reader,
+    read: (uri) => { reads++; return graph.reader.read(uri); },
+    fileResolver: (uri, token) => {
+      const resolver = graph.compute.fileResolver(uri, token);
+      return { get dependencies() { return resolver.dependencies!; }, candidates: (...args) => { paths++; return resolver.candidates(...args); } };
+    } };
+  /** 具名模板按实际调用方的 data 范围核对，样式按当前前缀补全。 */
+  const contexts = (folder: string) => componentContexts(reader, graph.request(folder + '/item.wxml', template.indexOf('title')));
+  const classes = createCssModule(reader).classes;
+  const complete = (prefix: string) => classes.completeClass!(graph.request('page.wxml', 0), prefix, { start: 1, end: prefix.length + 1 });
+  try {
+    const first = await contexts('one');
+    assert.equal(first[0]?.uri, graph.root + 'page.wxml');
+    graph.change('page.wxml', '\n' + caller);
+    paths = 0;
+    assert.equal((await contexts('one'))[0]!.scopes.find((scope) => scope.data)!.data!.range.start, first[0]!.scopes.find((scope) => scope.data)!.data!.range.start + 1);
+    assert.equal(paths, 0);
+    graph.change('tsconfig.json', config('two'));
+    assert.deepEqual(await contexts('one'), []);
+    assert.equal((await contexts('two'))[0]?.uri, graph.root + 'page.wxml');
+    assert.deepEqual((await complete('lo')).map((item) => item.label), ['local', 'local-first']);
+    graph.change('page.wxml', '<view class="loc"/>');
+    paths = reads = 0;
+    assert.deepEqual((await complete('loc')).map((item) => item.range.end), [4, 4]);
+    assert.equal(paths, 0); assert.equal(reads, 0);
+    graph.change('_common.scss', '.local-second {}');
+    assert.deepEqual((await complete('local-')).map((item) => item.label), ['local-second']);
+    graph.draft('page.wxss', '.local-draft {}');
+    assert.deepEqual((await complete('local-')).map((item) => item.label), ['local-draft', 'local-second']);
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
 
 test('线程首次补全、详情、悬浮和跳转与原始解析器完全一致，草稿版本及时刷新', async () => {
   const graph = fixture({ 'tsconfig.json': '{"compilerOptions":{"strict":true}}',
@@ -97,6 +156,62 @@ test('组件与路径计算保留宿主依赖修订，变化后不复用旧类�
     graph.change('card.ts', '\nComponent({properties:{/** 新说明 */title:Number}});');
     const updated = await remote.inspect(graph.request('page.wxml', 9), graph.root + 'card.ts');
     assert.equal(updated!.properties[0]!.type, 'number'); assert.equal(updated!.properties[0]!.definitions[0]!.version, 2);
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('首次模板索引成批解析跨目录调用，同名本地文件仍让配置别名优先', async () => {
+  const template = '<template name="tile">{{value}}</template>';
+  const input: Record<string, string> = { 'shared/tile.wxml': template, 'package.json': '{"workspaces":["packages/*"]}',
+    'tsconfig.json': '{"compilerOptions":{"baseUrl":".","paths":{"tile":["shared/tile"]}}}' };
+  const pages = Array.from({ length: 40 }, (_, index) => `views/${index}/page.wxml`);
+  for (const page of pages) {
+    input[page] = '<import src="tile"/><template is="tile" data="{{value:title}}"/>';
+    input[page.replace('page.wxml', 'tile.wxml')] = template;
+  }
+  const graph = fixture(input, true);
+  const batches: number[] = [];
+  let packageSearches = 0;
+  const find = graph.reader.findFiles!;
+  graph.reader.findFiles = (...args) => { if (args[1].endsWith('package.json')) packageSearches++; return find(...args); };
+  const reader: WorkspaceReader = { ...graph.reader, fileResolver: (uri, token) => {
+    const files = graph.compute.fileResolver(uri, token);
+    return { ...files, get dependencies() { return files.dependencies!; }, candidatesBatch: (queries, kind) => {
+      batches.push(queries.length);
+      return files.candidatesBatch!(queries, kind);
+    } };
+  } };
+  try {
+    const contexts = await componentContexts(reader, graph.request('shared/tile.wxml', template.indexOf('value')));
+    assert.deepEqual(contexts.map((item) => item.uri), pages.map((page) => graph.root + page));
+    assert.equal(batches.reduce((sum, size) => sum + size, 0), pages.length);
+    assert.ok(batches.length > 1 && batches.length < pages.length);
+    assert.equal(packageSearches, 0);
+    graph.change('tsconfig.json', '{}');
+    assert.deepEqual(await componentContexts(reader, graph.request('shared/tile.wxml', template.indexOf('value'))), []);
+    const local = await componentContexts(reader, graph.request('views/7/tile.wxml', template.indexOf('value')));
+    assert.deepEqual(local.map((item) => item.uri), [graph.root + 'views/7/page.wxml']);
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('同目录模板删除后恢复包入口解析，继续展开枚举以外的多层 include', async () => {
+  const template = '<template name="item">{{value}}</template>';
+  const caller = '<import src="parts/item"/><template is="item" data="{{value:title}}"/>';
+  const graph = fixture({ 'views/page.wxml': '<include src="./partials/body"/>', 'views/partials/body.wxml': '<include src="./inner"/>',
+    'views/partials/inner.wxml': caller, 'views/partials/parts/item.wxml': template,
+    'node_modules/parts/package.json': '{"miniprogram":"mini"}', 'node_modules/parts/mini/item.wxml': template }, true);
+  const local = 'views/partials/parts/item.wxml', packaged = 'node_modules/parts/mini/item.wxml';
+  const reader: WorkspaceReader = { ...graph.reader, fileResolver: graph.compute.fileResolver,
+    findFiles: async () => [graph.root + 'views/page.wxml', ...(graph.documents.has(graph.root + local) ? [graph.root + local] : [])] };
+  /** 同一个包模板入口分别核对本地文件存在、删除和重新打开后的上下文。 */
+  const contexts = () => componentContexts(reader, graph.request(packaged, template.indexOf('value')));
+  try {
+    assert.deepEqual(await contexts(), []);
+    graph.draft(local);
+    assert.deepEqual((await contexts()).map((item) => item.uri), ['views/partials/inner.wxml', 'views/partials/body.wxml', 'views/page.wxml'].map((name) => graph.root + name));
+    graph.draft(local, template);
+    assert.deepEqual(await contexts(), []);
     assert.deepEqual(graph.errors, []);
   } finally { graph.compute.dispose(); }
 });
@@ -199,6 +314,24 @@ test('JSONC 路由清单在线程解析，保留中文页面路径、注释与�
     const syntax = createRouteDocumentResolver();
     assert.deepEqual(await graph.compute.routeDocuments.manifest(graph.root + 'app.json', text), await syntax.manifest(graph.root + 'app.json', text));
     assert.deepEqual(await graph.compute.routeDocuments.accesses(graph.request('app.json', 40)), await syntax.accesses(graph.request('app.json', 40)));
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('并发文档槽替换、同版本正文变化和线程重启均保留各请求的原文', async () => {
+  const graph = fixture({}, true);
+  try {
+    const { createRouteDocumentResolver } = await import('../src/resolution');
+    const syntax = createRouteDocumentResolver();
+    /** 兼容版本零的虚拟快照不依赖文件系统修订。 */
+    const request = (folder: number, page: string): LanguageRequest => ({ ...graph.request('app.json', 0),
+      document: { uri: graph.root + folder + '/app.json', languageId: 'json', version: 0, unversioned: true, text: JSON.stringify({ pages: [page] }) } });
+    const first = request(0, '首项'), next = request(0, '次项');
+    const batch = [first, first, next, next, ...Array.from({ length: 5 }, (_, i) => request(i + 1, '页面' + i)), first];
+    const expected = await Promise.all(batch.map((r) => syntax.accesses(r)));
+    assert.deepEqual(await Promise.all(batch.map((r) => graph.compute.routeDocuments.accesses(r))), expected);
+    await (graph.compute.transport as unknown as { worker: { terminate(): Promise<number> } }).worker.terminate();
+    assert.deepEqual(await graph.compute.routeDocuments.accesses(first), expected[0]);
     assert.deepEqual(graph.errors, []);
   } finally { graph.compute.dispose(); }
 });

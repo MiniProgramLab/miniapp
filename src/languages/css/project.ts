@@ -1,13 +1,19 @@
-import type { Completion, Definition, LanguageRequest, ProjectFileResolver, TextRange, WorkspaceReader, WorkspaceText } from '../../api';
+import type { Definition, LanguageRequest, ProjectFileResolver, TextRange, WorkspaceReader, WorkspaceText } from '../../api';
 import { parseStylesheet, symbolName } from './parser';
+import { declarationOf } from './preview';
 import { baseName, dialectOf, isLocalReference, joinUri, parentUri } from './uri';
-import type { CssOptions, Dialect, ImportEdge, StyleIndex, StyleSymbol, SymbolReference } from './types';
+import type { CssOptions, Dialect, ImportEdge, StyleIndex, StyleLookupContext, StyleSymbol, SymbolReference } from './types';
 
 /** 一次请求的样式图，文件读取、图边、循环集合和预算均按请求隔离。 */
 export class StyleProject {
   private readonly texts = new Map<string, Promise<WorkspaceText | undefined>>();
   private readonly indexes = new Map<string, StyleIndex>();
   private readonly edges = new Map<ImportEdge, Promise<readonly StyleIndex[]>>();
+  /** 已解析的边记录真实来路，@use/@forward 的模块边界不会被反向查询跨越。 */
+  private readonly resolvedImports = new Map<string, { index: StyleIndex; edge: ImportEdge }[]>();
+  /** 仅缺少声明时发现导入者，同次查询的多个变量共用扫描结果。 */
+  private readonly incoming = new Map<string, Promise<readonly { index: StyleIndex; edge: ImportEdge }[]>>();
+  private readonly importSources = new Map<string, StyleIndex | undefined>();
   private readonly maxFiles: number;
   private readonly maxDepth: number;
   private readonly workspaceRoot: string;
@@ -17,7 +23,8 @@ export class StyleProject {
   private readonly files: ProjectFileResolver | undefined;
 
   /** 文件读取通过端口注入，内存测试与真实编辑器使用相同解析流程。 */
-  constructor(private readonly reader: WorkspaceReader, readonly request: LanguageRequest, private readonly options: CssOptions = {}) {
+  constructor(private readonly reader: WorkspaceReader, readonly request: LanguageRequest, private readonly options: CssOptions = {},
+    private readonly onImport?: (index: StyleIndex, edge: ImportEdge, targets: readonly StyleIndex[]) => void) {
     this.files = reader.fileResolver?.(request.document.uri, request.cancellation);
     this.maxFiles = Number.isFinite(options.maxFiles) ? Math.max(1, Math.min(2000, options.maxFiles!)) : 300;
     this.maxDepth = Number.isFinite(options.maxDepth) ? Math.max(0, Math.min(64, Math.floor(options.maxDepth!))) : 12;
@@ -28,6 +35,11 @@ export class StyleProject {
   /** 请求取消后不再访问文件或生成结果。 */
   private get cancelled(): boolean {
     return this.request.cancellation.isCancellationRequested;
+  }
+
+  /** 悬浮据此标记受限上下文，不能把部分候选宣称为完整结果。 */
+  get complete(): boolean {
+    return !this.cancelled && !this.exhausted;
   }
 
   /** 深层导入停止前记录原因，提取功能据此拒绝不完整编辑。 */
@@ -115,8 +127,72 @@ export class StyleProject {
 
   /** 同一条导入边只解析一次，远程 URL 和动态路径直接忽略。 */
   async targets(index: StyleIndex, edge: ImportEdge): Promise<readonly StyleIndex[]> {
-    if (!this.edges.has(edge)) this.edges.set(edge, this.resolve(index, edge));
+    if (!this.edges.has(edge)) {
+      const resolved = this.resolve(index, edge);
+      this.edges.set(edge, resolved.then((targets) => {
+        for (const target of targets) {
+          const incoming = this.resolvedImports.get(target.uri) ?? [];
+          incoming.push({ index, edge });
+          this.resolvedImports.set(target.uri, incoming);
+        }
+        this.onImport?.(index, edge, targets);
+        return targets;
+      }));
+    }
     return this.edges.get(edge)!;
+  }
+
+  /** 独立打开传统 Sass/Less 子文件时，沿真实导入边恢复外层环境。 */
+  importers(index: StyleIndex): Promise<readonly { index: StyleIndex; edge: ImportEdge }[]> {
+    if (!this.incoming.has(index.uri)) this.incoming.set(index.uri, this.findImporters(index));
+    return this.incoming.get(index.uri)!;
+  }
+
+  /** 优先检查相邻及祖先目录，找不到入口时才进行有界工作区发现。 */
+  private async findImporters(target: StyleIndex): Promise<readonly { index: StyleIndex; edge: ImportEdge }[]> {
+    const root = this.workspaceRoot.replace(/\/$/, '');
+    if (!target.uri.startsWith(root + '/') || this.cancelled) return [];
+    const result: { index: StyleIndex; edge: ImportEdge }[] = [];
+    const inspected = new Set<string>();
+    /** 没有传统导入的文件不建立语法树，不按文件名猜测变量来源。 */
+    const inspect = async (uris: readonly string[]): Promise<void> => {
+      for (const uri of uris) {
+        if (this.cancelled || inspected.has(uri) || uri === target.uri || !uri.startsWith(root + '/') || dialectOf(uri) !== target.dialect) continue;
+        inspected.add(uri);
+        if (!this.importSources.has(uri)) {
+          if (this.importSources.size >= this.maxFiles) {
+            this.exhausted = true;
+            this.reader.navigation?.record({ code: 'budget', message: '样式导入上下文查找达到文件预算，剩余入口未检查。', uri: target.uri });
+            break;
+          }
+          const content = await this.read(uri);
+          this.importSources.set(uri, content?.text.includes('@import') ? parseStylesheet(uri, content) : undefined);
+        }
+        const source = this.importSources.get(uri);
+        if (!source) continue;
+        for (const edge of source.imports) {
+          if (edge.kind !== 'import') continue;
+          if ((await this.targets(source, edge)).some((item) => item.uri === target.uri)) result.push({ index: source, edge });
+        }
+        if (inspected.size % 8 === 0 && this.request.checkpoint && !await this.request.checkpoint(this.request.cancellation)) return;
+      }
+    };
+    let directory = parentUri(target.uri);
+    for (let depth = 0; depth < 40 && !this.cancelled; depth++) {
+      const entries = await this.reader.entries?.(directory);
+      const files = entries ? entries.filter((item) => item.kind === 'file' && /\.(?:scss|less)$/i.test(item.name)).map((item) => joinUri(directory, item.name))
+        : await this.reader.findFiles?.(target.uri, '*.{scss,less}', this.maxFiles + 1, { root: directory }) ?? [];
+      await inspect(files);
+      if (result.length || directory.replace(/\/$/, '') === root || this.importSources.size >= this.maxFiles) break;
+      const parent = parentUri(directory);
+      if (parent === directory || !parent.startsWith(root)) break;
+      directory = parent;
+    }
+    if (!result.length && !this.cancelled && this.importSources.size < this.maxFiles) {
+      const files = await this.reader.findFiles?.(target.uri, '**/*.{scss,less}', this.maxFiles + 1) ?? [];
+      await inspect(files);
+    }
+    return this.cancelled ? [] : result;
   }
 
   /** 路径按相对文件、配置搜索目录的顺序解析，不做全库猜测。 */
@@ -227,16 +303,15 @@ export class StyleProject {
     return this.unique(result);
   }
 
-  /** 按输入前缀补全可见类名，同名声明只显示一个候选。 */
-  async completeClasses(prefix: string, range: TextRange): Promise<readonly Completion[]> {
-    const result = new Map<string, Completion>();
+  /** 只保存可见类名和首个声明文件，替换范围由当前输入位置决定。 */
+  async classCatalog() {
+    const classes = new Map<string, string>();
     await this.visit(await this.templateRoots(), (index) => {
       for (const symbol of index.symbols) {
-        if (symbol.kind !== 'class' || !symbol.name.startsWith(prefix) || result.has(symbol.name)) continue;
-        result.set(symbol.name, { label: symbol.name, kind: 'value', detail: '样式类名', documentation: `样式文件：${index.uri}`, insertText: symbol.name, range });
+        if (symbol.kind === 'class' && !classes.has(symbol.name)) classes.set(symbol.name, index.uri);
       }
     });
-    return this.cancelled ? [] : [...result.values()].sort((left, right) => left.label.localeCompare(right.label));
+    return { classes, complete: !this.exhausted && !this.cancelled && (!this.files || this.files.dependencies !== undefined), dependencies: this.files?.dependencies ?? [] };
   }
 
   /** 查询模块出口，@use 的成员不会自动变为当前模块的公开成员。 */
@@ -271,12 +346,11 @@ export class StyleProject {
   }
 
   /** 按词法作用域和导入位置查找变量、混入及函数。 */
-  async resolveSymbol(index: StyleIndex, reference: SymbolReference): Promise<readonly Definition[]> {
+  async resolveSymbol(index: StyleIndex, reference: SymbolReference, offset = this.request.offset, globalOffset = offset): Promise<readonly Definition[]> {
     if (reference.kind === 'class' || reference.kind === 'custom-property') return this.collect([index], reference);
-    const offset = this.request.offset;
     const visible = (scope: TextRange): boolean => scope.start <= offset && offset <= scope.end;
-    const local = reference.namespace ? [] : index.symbols.filter((symbol) => symbol.name === reference.name && symbol.kind === reference.kind && visible(symbol.scope) && (index.dialect === 'less' || symbol.range.start <= offset));
-    const edges = index.imports.filter((edge) => edge.kind !== 'forward' && visible(edge.scope) && (index.dialect === 'less' || edge.range.start <= offset) && (edge.kind === 'use' ? edge.namespace === (reference.namespace ?? '*') : !reference.namespace));
+    const local = reference.namespace ? [] : index.symbols.filter((symbol) => symbol.name === reference.name && symbol.kind === reference.kind && visible(symbol.scope) && (index.dialect === 'less' || symbol.range.start <= (symbol.scope.start === 0 ? globalOffset : offset)));
+    const edges = index.imports.filter((edge) => edge.kind !== 'forward' && visible(edge.scope) && (index.dialect === 'less' || edge.range.start <= (edge.scope.start === 0 ? globalOffset : offset)) && (edge.kind === 'use' ? edge.namespace === (reference.namespace ?? '*') : !reference.namespace));
     const entries = [...local.map((symbol) => ({ scope: symbol.scope, offset: symbol.range.start, symbol })), ...edges.map((edge) => ({ scope: edge.scope, offset: edge.range.start, edge }))]
       .sort((left, right) => right.scope.start - left.scope.start || right.offset - left.offset);
     for (const entry of entries) {
@@ -286,6 +360,47 @@ export class StyleProject {
       if (result.length) return this.unique(result);
     }
     return [];
+  }
+
+  /** 本地和正向导入优先，缺少变量时才沿传统导入者恢复作用域。 */
+  async resolveContextualSymbol(index: StyleIndex, reference: SymbolReference, offset = this.request.offset, context: StyleLookupContext = {}, ancestors = new Set<string>()): Promise<readonly Definition[]> {
+    if (this.cancelled || ancestors.has(index.uri)) return [];
+    if (ancestors.size >= (this.maxDepth || 64)) {
+      this.exhausted = true;
+      this.reader.navigation?.record({ code: 'budget', message: '样式导入上下文达到层数上限，后续入口未检查。', uri: index.uri });
+      return [];
+    }
+    const seen = new Set(ancestors).add(index.uri);
+    const local = await this.resolveSymbol(index, reference, offset, context.globalOffset ?? offset);
+    if (context.environment) {
+      if (local.some((definition) => definition.uri === index.uri && index.symbols.some((symbol) => symbol.range.start === definition.range.start && symbol.scope.start > 0))) return local;
+      const globals = await this.resolveSymbol(context.environment.index, reference, 0, context.environment.offset);
+      if (globals.length) return globals;
+    }
+    if (local.length || reference.kind !== 'variable' || reference.namespace) return local;
+    const deferred = context.deferred || index.symbols.some((symbol) => {
+      if (!['mixin', 'function'].includes(symbol.kind) || symbol.range.start >= offset) return false;
+      const body = declarationOf(index, symbol).body;
+      return body !== undefined && body.start <= offset && offset <= body.end;
+    });
+    // 延迟执行的正文可引用后面声明的全局变量，局部声明仍按当前位置查找。
+    if (deferred && context.globalOffset === undefined) {
+      const globals = await this.resolveSymbol(index, reference, offset, index.text.length);
+      if (globals.length) return globals;
+    }
+    const inherited: Definition[] = [];
+    const known = this.resolvedImports.get(index.uri) ?? [];
+    /** 保持原始引用范围，父文件偏移只决定可见声明，不影响 ⌘ 单击的完整范围。 */
+    const inherit = async (parent: { index: StyleIndex; edge: ImportEdge }): Promise<void> => {
+      if (parent.edge.kind !== 'import') return;
+      const parentOffset = deferred && parent.edge.scope.start === 0 ? parent.index.text.length : parent.edge.range.start - 1;
+      inherited.push(...await this.resolveContextualSymbol(parent.index, reference, parentOffset, {}, seen));
+    };
+    for (const parent of [...known]) await inherit(parent);
+    if (!inherited.length && seen.has(this.request.document.uri) && !known.some((parent) => parent.edge.kind !== 'import')) {
+      for (const parent of await this.importers(index)) await inherit(parent);
+    }
+    return this.unique(inherited);
   }
 
   /** 菱形导入只返回同一原始位置一次；取消后不交付部分结果。 */

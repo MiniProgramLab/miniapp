@@ -6,6 +6,7 @@ import { createWorkspaceReader } from './adapters/vscode/workspace-reader';
 import { registerFileOperations } from './adapters/vscode/file-operations';
 import { registerNavigationExplanation } from './adapters/vscode/navigation-report';
 import { registerWorkspaceCheck } from './adapters/vscode/workspace-check';
+import { registerHistoryHints } from './adapters/vscode/history-hints';
 import { PluginRuntime } from './core/plugin-runtime';
 import { createCssModule } from './languages/css';
 import { createComponentResolver, createDatasetFeatures, createInstanceFeatures, createNavigatorPlugin, createRenameFeatures, createRouteContextResolver, createTemplateResolver, createWxmlPlugin, navigatorAccesses, templateFileReferences } from './languages/wxml';
@@ -33,11 +34,13 @@ export function activate(context: vscode.ExtensionContext): MiniAppApi {
         const settings = vscode.workspace.getConfiguration('miniprogramlab.miniapp.wxml', vscode.Uri.parse(uri));
         const base = { maxFiles: settings.get<number>('maxScriptFiles', 400), maxDepth: settings.get<number>('maxScriptDepth', 12), adapters: settings.get<ScriptAdapter[]>('adapters', []) };
         const libraryUri = vscode.Uri.joinPath(context.extensionUri, 'dist', 'typescript-lib', 'lib.es5.d.ts').toString();
-        return { script: { ...base, maxRenameFiles: settings.get<number>('maxRenameFiles', 5000), libraryUri }, component: base,
+        return { script: { ...base, maxRenameFiles: settings.get<number>('maxRenameFiles', 5000), libraryUri },
+          history: { ...base, prioritizeLibrary: true, libraryUri: vscode.Uri.joinPath(context.extensionUri, 'dist', 'typescript-lib', 'lib.es2022.d.ts').toString() }, component: base,
           dataPath: { ...base, libraryUri }, wxs: { maxFiles: base.maxFiles, maxDepth: base.maxDepth }, navigation: { maxDepth: base.maxDepth } };
       },
     });
     context.subscriptions.push(compute);
+    context.subscriptions.push(registerHistoryHints({ hints: compute.historyHints, semantic: compute.historySemantic }, logger));
     /** 只为可见 WXML/WXS 准备编译器，不在激活阶段扫描工作区。 */
     const prepare = (): void => { if (vscode.window.visibleTextEditors.some((editor) => ['wxml', 'wxs'].includes(editor.document.languageId))) compute.prepare(); };
     const preparation = setImmediate(prepare);

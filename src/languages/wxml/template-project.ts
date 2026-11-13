@@ -1,5 +1,5 @@
-import type { Cancellation, LanguageRequest, ProjectFileResolver, ScriptDefinitionResolver, TemplateContext, TemplateExpression, TemplateScope, WorkspaceReader, WorkspaceText } from '../../api';
-import { attribute, localBindings, ownerAt, templateData, templateNodes } from './template-document';
+import type { Cancellation, LanguageRequest, NavigationStep, ProjectFileResolver, ProjectPathQuery, ScriptDefinitionResolver, TemplateContext, TemplateExpression, TemplateScope, WorkspaceDependency, WorkspaceReader, WorkspaceText } from '../../api';
+import { attribute, localBindings, ownerAt, templateData, templateLinks, templateNodes } from './template-document';
 import type { TemplateNode } from './template-document';
 
 /** 工作区反向模板索引的读取预算。 */
@@ -10,7 +10,10 @@ export interface TemplateOptions {
 /** 一份模板快照及其中的结构和已解析引用。 */
 interface TemplateDocument extends WorkspaceText {
   readonly uri: string;
-  readonly nodes: readonly TemplateNode[];
+  /** 编辑生成新文档，位置摘要随旧快照一起回收。 */
+  scopes?: { positions: Map<number, TemplateScope>; weight: number };
+  readonly links: readonly TemplateNode[];
+  readonly definitions: ReadonlyMap<string, TemplateNode[]>;
   readonly imports: string[];
   readonly includes: { readonly target: string; readonly node: TemplateNode }[];
 }
@@ -22,14 +25,48 @@ interface TemplateCall {
   readonly transfer: boolean;
 }
 
+/** 路径查询按来源去重，调用边仍保留每个标签的位置。 */
+interface TemplateReference {
+  readonly document: TemplateDocument;
+  readonly node: TemplateNode;
+  readonly query: ProjectPathQuery;
+  readonly key: string;
+}
+
+/** 无扩展名的模板引用使用 WXML 扩展名。 */
+function templateUri(candidate: string): string {
+  return /\.wxml$/i.test(candidate) ? candidate : candidate + '.wxml';
+}
+
+/** 按静态名称索引定义，调用标签只检查自身及直接导入文件。 */
+function namedTemplates(text: string, links: readonly TemplateNode[]): ReadonlyMap<string, TemplateNode[]> {
+  const result = new Map<string, TemplateNode[]>();
+  for (const node of links) {
+    if (node.tag.name !== 'template') continue;
+    const name = attribute(text, node, 'name');
+    if (name === undefined) continue;
+    const matches = result.get(name);
+    if (matches) matches.push(node);
+    else result.set(name, [node]);
+  }
+  return result;
+}
+
 /** 已核验的反向调用图只保存快照，文件或目录修订变化时重新收集边。 */
 interface CachedTemplateIndex {
   readonly key: string;
   readonly seed: string;
   readonly complete: boolean;
+  /** 文件数截断不妨碍更新已知文件；文本或调用边被截断时须重建。 */
+  readonly editable: boolean;
+  /** 建图期间的预算和错误，索引命中时原样交给检查报告。 */
+  readonly issues: readonly NavigationStep[];
+  readonly edgeCount: number;
   readonly documents: ReadonlyMap<string, TemplateDocument | undefined>;
   readonly incoming: ReadonlyMap<string, TemplateCall[]>;
   readonly dependencies: readonly import('../../api').WorkspaceDependency[];
+  readonly candidates: ReadonlyMap<string, readonly string[]>;
+  readonly pathDependencies: readonly WorkspaceDependency[];
   readonly weight: number;
 }
 const indexes = new WeakMap<NonNullable<WorkspaceReader['revision']>, CachedTemplateIndex[]>();
@@ -40,43 +77,72 @@ const pendingIndexes = new WeakMap<NonNullable<WorkspaceReader['revision']>, Map
 /** 请求级模板引用图，只沿真实 include 和 template 调用追踪上下文。 */
 class TemplateProject {
   private readonly documents = new Map<string, TemplateDocument | undefined>();
+  /** 建图时保留入口的真实草稿版本或磁盘无版本状态。 */
+  private readonly source: WorkspaceText;
   private readonly maxFiles: number;
   private bytes = 0;
   private incomplete = false;
+  private editable = true;
+  private edgeCount = 0;
   private paths = 0;
   private readonly incoming = new Map<string, TemplateCall[]>();
   private readonly roots = new Map<string, string>();
   private readonly markers = new Map<string, boolean>();
   private readonly files: ProjectFileResolver | undefined;
+  /** 同一来源和引用只保存一组候选，目标的存在性仍按本轮快照核对。 */
+  private readonly candidates = new Map<string, readonly string[]>();
+  private previousCandidates?: ReadonlyMap<string, readonly string[]>;
   private previous: CachedTemplateIndex | undefined;
   private previousRevisions = new Map<string, string>();
   private snapshot: CachedTemplateIndex | undefined;
 
   /** 当前文档快照始终优先于文件系统或编辑器的后续内容。 */
   constructor(private readonly reader: WorkspaceReader, private readonly request: LanguageRequest, private readonly settings: TemplateOptions, private readonly shared = false) {
+    this.source = request.document.unversioned ? { text: request.document.text } : request.document;
     this.files = reader.fileResolver?.(request.document.uri, request.cancellation);
     this.maxFiles = Number.isFinite(settings.maxFiles) ? Math.max(1, Math.min(2000, settings.maxFiles!)) : 500;
   }
 
-  /** 读取并缓存缺失文件，限定模板数量和文本量。 */
-  private async read(uri: string): Promise<TemplateDocument | undefined> {
-    if (this.request.cancellation.isCancellationRequested) return undefined;
-    if (this.documents.has(uri)) return this.documents.get(uri);
-    if (this.documents.size >= this.maxFiles) { this.incomplete = true; this.reader.navigation?.record({ code: 'budget', message: `模板图达到 ${this.maxFiles} 份文件上限，调用上下文可能不完整；可检查 wxml.maxTemplateFiles。`, uri }); return undefined; }
+  /** 独立读取快照，草稿优先，未变更文件可复用上一轮内容。 */
+  private async snapshotFor(uri: string): Promise<WorkspaceText | undefined> {
     const revision = this.reader.revision?.(uri);
-    const previous = this.previous?.documents.get(uri);
-    const reusable = revision !== undefined && this.previousRevisions.get(uri) === revision && this.previous?.documents.has(uri);
-    const snapshot = uri === this.request.document.uri ? this.request.document : reusable ? previous : await this.reader.read(uri);
+    if (uri === this.request.document.uri) return this.source;
+    if (revision !== undefined && this.previousRevisions.get(uri) === revision && this.previous?.documents.has(uri)) {
+      const old = this.previous.documents.get(uri);
+      if (old || this.previous.editable) return old;
+    }
+    return this.reader.read(uri);
+  }
+
+  /** 按枚举顺序计入文本预算，慢文件不会改变调用者和声明的优先级。 */
+  private addDocument(uri: string, snapshot: WorkspaceText | undefined): TemplateDocument | undefined {
     if (this.request.cancellation.isCancellationRequested) return undefined;
     if (!snapshot || snapshot.text.length > 2_000_000 || this.bytes + snapshot.text.length > 8_000_000) {
-      if (snapshot) { this.incomplete = true; this.reader.navigation?.record({ code: 'budget', message: '模板文本超过单文件或总量上限，未继续展开。', uri }); }
+      if (snapshot) { this.incomplete = true; this.editable = false; this.reader.navigation?.record({ code: 'budget', message: '模板文本超过单文件或总量上限，未继续展开。', uri }); }
       this.documents.set(uri, undefined);
       return undefined;
     }
     this.bytes += snapshot.text.length;
-    const document: TemplateDocument = { ...snapshot, uri, nodes: previous?.text === snapshot.text ? previous.nodes : templateNodes(snapshot.text), imports: [], includes: [] };
+    const previous = this.previous?.documents.get(uri);
+    const unchanged = previous?.text === snapshot.text ? previous : undefined;
+    const document = this.document(uri, snapshot, unchanged);
     this.documents.set(uri, document);
     return document;
+  }
+
+  /** 新快照独享已解析引用，复用语法时不修改旧图。 */
+  private document(uri: string, snapshot: WorkspaceText, unchanged?: TemplateDocument): TemplateDocument {
+    const links = unchanged?.links ?? templateLinks(snapshot.text);
+    const definitions = unchanged?.definitions ?? namedTemplates(snapshot.text, links);
+    return { ...snapshot, uri, links, definitions, imports: [], includes: [] };
+  }
+
+  /** 引用链中发现的目标仍按原顺序探测，缺失结果也占用文件预算。 */
+  private async read(uri: string): Promise<TemplateDocument | undefined> {
+    if (this.request.cancellation.isCancellationRequested) return undefined;
+    if (this.documents.has(uri)) return this.documents.get(uri);
+    if (this.documents.size >= this.maxFiles) { this.incomplete = true; this.reader.navigation?.record({ code: 'budget', message: `模板图达到 ${this.maxFiles} 份文件上限，调用上下文可能不完整；可检查 wxml.maxTemplateFiles。`, uri }); return undefined; }
+    return this.addDocument(uri, await this.snapshotFor(uri));
   }
 
   /** 从最近 app 标记识别小程序根目录，目录探测在请求内复用。 */
@@ -107,32 +173,78 @@ class TemplateProject {
     return result;
   }
 
-  /** 模板只读取静态本地引用，绝对路径从最近的小程序根目录开始。 */
-  private async target(document: TemplateDocument, node: TemplateNode): Promise<string | undefined> {
+  /** 裸引用的本地目标已读入时，可跳过排在它之后的包入口。 */
+  private reference(document: TemplateDocument, node: TemplateNode): TemplateReference | undefined {
     const path = attribute(document.text, node, 'src');
     if (!path || /^(?:[\w+.-]+:|\/\/)/.test(path) || /[?#]/.test(path)) return undefined;
-    const root = path.startsWith('/') ? await this.sourceRoot(document.uri) : undefined;
-    if (path.startsWith('/') && !root) return undefined;
-    const uri = new URL(path.startsWith('/') ? path.slice(1) : path, path.startsWith('/') ? root!.replace(/\/$/, '') + '/' : document.uri).toString();
-    const resolved = await this.files?.candidates(path, document.uri, 'component') ?? [];
-    const candidates = [...resolved, uri].map((candidate) => /\.wxml$/i.test(candidate) ? candidate : candidate + '.wxml');
-    for (const candidate of candidates) if (await this.read(candidate)) return candidate;
+    if (path.startsWith('/') && !this.reader.root(document.uri)) return undefined;
+    const relative = /^[./]/.test(path) ? undefined : new URL(path, document.uri).href;
+    const query: ProjectPathQuery = { reference: path, from: document.uri,
+      ...(relative && this.documents.get(templateUri(relative)) ? { knownCandidate: relative } : {}) };
+    return { document, node, query, key: JSON.stringify([document.uri, path, query.knownCandidate]) };
+  }
+
+  /** 高优先级候选命中后结束，绝对路径只在兜底时探测小程序根。 */
+  private async target({ document, query, key }: TemplateReference, discovered: TemplateDocument[]): Promise<string | undefined> {
+    /** 新读入的模板排到下一轮，保留文件与预算的遍历顺序。 */
+    const probe = async (candidate: string): Promise<string | undefined> => {
+      const uri = templateUri(candidate);
+      if (this.documents.has(uri)) return this.documents.get(uri)?.uri;
+      const result = await this.read(uri);
+      if (result) discovered.push(result);
+      return result?.uri;
+    };
+    for (const candidate of this.candidates.get(key) ?? []) {
+      const target = await probe(candidate);
+      if (target) return target;
+    }
+    const path = query.reference;
+    if (!path.startsWith('/')) return probe(new URL(path, document.uri).href);
+    const root = await this.sourceRoot(document.uri);
+    if (root) return probe(new URL(path.slice(1), root.replace(/\/$/, '') + '/').href);
     return undefined;
   }
 
-  /** 共享图只复制只读引用；受限图仍保留预算说明和原入口。 */
+  /** 批量核对配置路径，文件读取和调用边仍按源码顺序处理。 */
+  private async resolveReferences(batch: TemplateReference[], discovered: TemplateDocument[]): Promise<void> {
+    const pending = new Map<string, ProjectPathQuery>();
+    for (const { key, query } of batch) {
+      const cached = this.candidates.get(key) ?? this.previousCandidates?.get(key);
+      if (cached) this.candidates.set(key, cached);
+      else pending.set(key, query);
+    }
+    const queries = [...pending.values()];
+    if (queries.length && this.files?.candidatesBatch) {
+      const groups = await this.files.candidatesBatch(queries, 'component');
+      let index = 0;
+      for (const key of pending.keys()) this.candidates.set(key, groups[index++] ?? []);
+    } else {
+      for (const [key, item] of pending) {
+        if (this.request.cancellation.isCancellationRequested) return;
+        this.candidates.set(key, await this.files?.candidates(item.reference, item.from, 'component', item.knownCandidate) ?? []);
+      }
+    }
+    for (const item of batch) {
+      if (this.request.cancellation.isCancellationRequested) return;
+      const target = await this.target(item, discovered);
+      if (!target) continue;
+      if (item.node.tag.name === 'import') item.document.imports.push(target);
+      else item.document.includes.push({ target, node: item.node });
+    }
+  }
+
+  /** 查询直接读取共享快照，受限图保留入口和预算说明。 */
   private adopt(snapshot: CachedTemplateIndex): void {
     this.snapshot = snapshot;
-    for (const [uri, document] of snapshot.documents) this.documents.set(uri, document);
-    for (const [target, calls] of snapshot.incoming) this.incoming.set(target, calls);
     this.incomplete = !snapshot.complete;
-    if (this.incomplete) this.reader.navigation?.record({ code: 'budget', message: '复用的模板调用图仍受解析预算限制。', uri: this.request.document.uri });
+    for (const issue of snapshot.issues) this.reader.navigation?.record(issue);
+    if (this.incomplete && !snapshot.issues.some((issue) => issue.code === 'budget')) this.reader.navigation?.record({ code: 'budget', message: '复用的模板调用图仍受解析预算限制。', uri: this.request.document.uri });
   }
 
   /** 工作区共享调用关系，编辑时仅重新读取和解析变化文件。 */
   private async index(): Promise<void> {
-    const revision = this.reader.revision, capture = this.reader.capture;
-    if (!revision || !capture || this.reader.navigation?.active) return this.buildIndex();
+    const { revision, navigation } = this.reader;
+    if (!revision || !this.reader.capture || navigation?.active && !navigation.issuesOnly) return this.buildIndex();
     const root = this.reader.root(this.request.document.uri);
     const key = JSON.stringify([root, this.maxFiles]);
     const entries = indexes.get(revision) ?? [];
@@ -140,7 +252,7 @@ class TemplateProject {
     /** 当前缓冲区须与图中的快照一致，其他调用者的旧版本不能替代草稿。 */
     const usable = (item: CachedTemplateIndex): boolean => {
       const own = item.documents.get(this.request.document.uri);
-      return (item.complete || item.seed === this.request.document.uri) && own?.text === this.request.document.text && own.version === this.request.document.version
+      return (item.complete || item.seed === this.request.document.uri) && own?.text === this.source.text && own.version === this.source.version
         && item.dependencies.every((dependency) => revision(dependency.uri) === dependency.revision);
     };
     if (cached && usable(cached)) { this.adopt(cached); return; }
@@ -164,17 +276,40 @@ class TemplateProject {
         this.previous = project.snapshot ?? cached;
       } finally { running.callers.delete(this.request.cancellation); }
     }
-    this.previousRevisions = new Map(this.previous?.dependencies.map((item) => [item.uri, item.revision]));
-    const result = await this.reader.capture!(async () => {
+    const previous = this.previous;
+    /** 配置解析也可能报告预算，存下原因才能在检查时复用结果。 */
+    const build = async () => {
       if (root) revision(root);
+      if ((!this.files || this.files.dependencies !== undefined) && previous?.seed === this.request.document.uri
+        && previous.pathDependencies.every((item) => revision(item.uri) === item.revision)) {
+        if (root && previous.editable && await this.updateDocuments(previous, revision)) {
+          this.previousCandidates = previous.candidates;
+          for (const issue of previous.issues) navigation?.record(issue);
+          return;
+        }
+        // 完整重建时重新探测曾报告问题的配置路径。
+        if (!previous.issues.length) this.previousCandidates = previous.candidates;
+      }
+      this.previousRevisions = new Map(previous?.dependencies.map((item) => [item.uri, item.revision]));
       await this.buildIndex();
+    };
+    const { value: issues, dependencies: observed } = await this.reader.capture(async () => {
+      if (navigation?.issuesOnly !== undefined) return (await navigation.capture(build, 'issues')).steps;
+      await build();
+      return [];
     });
-    const dependencies = new Map(result.dependencies.map((item) => [item.uri, item.revision]));
-    for (const item of this.files?.dependencies ?? []) if (!dependencies.has(item.uri)) dependencies.set(item.uri, item.revision);
+    const dependencies = new Map(observed.map((item) => [item.uri, item.revision]));
+    const pathDependencies = new Map<string, WorkspaceDependency>();
+    const reused = this.previousCandidates ? this.previous!.pathDependencies : [];
+    for (const item of [...reused, ...this.files?.dependencies ?? []]) {
+      pathDependencies.set(item.uri, item);
+      if (!dependencies.has(item.uri)) dependencies.set(item.uri, item.revision);
+    }
     if (this.request.cancellation.isCancellationRequested || [...dependencies].some(([uri, version]) => revision(uri) !== version)) { this.incoming.clear(); return; }
-    const snapshot: CachedTemplateIndex = { key, seed: this.request.document.uri, complete: !this.incomplete,
-      documents: new Map(this.documents), incoming: new Map(this.incoming), dependencies: [...dependencies].map(([uri, revision]) => ({ uri, revision })), weight: this.bytes };
-    this.snapshot = snapshot;
+    const snapshot: CachedTemplateIndex = { key, seed: this.request.document.uri, issues, complete: !this.incomplete, editable: this.editable, edgeCount: this.edgeCount,
+      documents: this.documents, incoming: this.incoming, dependencies: [...dependencies].map(([uri, revision]) => ({ uri, revision })),
+      candidates: this.candidates, pathDependencies: [...pathDependencies.values()], weight: this.bytes };
+    this.adopt(snapshot);
     const current = (indexes.get(revision) ?? []).filter((item) => item.key !== key || !snapshot.complete && !item.complete && item.seed !== snapshot.seed);
     current.push(snapshot);
     while (current.length > 4 || current.reduce((total, item) => total + item.weight, 0) > 8_000_000) current.shift();
@@ -183,51 +318,153 @@ class TemplateProject {
 
   /** 文件枚举只建立调用关系，不将未引用页面的同名脚本成员作为候选。 */
   private async buildIndex(): Promise<void> {
-    await this.read(this.request.document.uri);
     if (this.request.cancellation.isCancellationRequested) return;
     const checkpoint = this.request.checkpoint;
-    const files = await this.reader.findFiles?.(this.request.document.uri, '**/*.wxml', this.maxFiles + 1) ?? [];
-    if (files.length > this.maxFiles) this.incomplete = true;
-    for (const uri of files.slice(0, this.maxFiles)) {
-      if (this.request.cancellation.isCancellationRequested || checkpoint && !await checkpoint(this.request.cancellation)) return;
-      await this.read(uri);
+    // 宿主搜索与入口草稿解析可重叠，入口仍最先占用文件和文本预算。
+    const [files] = await Promise.all([
+      this.reader.findFiles?.(this.request.document.uri, '**/*.wxml', this.maxFiles + 1) ?? [],
+      this.read(this.request.document.uri),
+    ]);
+    if (this.request.cancellation.isCancellationRequested) return;
+    const pending = [...new Set(files.slice(0, this.maxFiles))].filter((uri) => !this.documents.has(uri));
+    const count = Math.min(this.maxFiles - this.documents.size, pending.length);
+    if (files.length > this.maxFiles || pending.length > count) {
+      this.incomplete = true;
+      this.reader.navigation?.record({ code: 'budget', message: `模板图达到 ${this.maxFiles} 份文件上限，调用上下文可能不完整；可检查 wxml.maxTemplateFiles。`, uri: pending[count] ?? files[this.maxFiles]! });
     }
-    // Map 迭代会包含后续发现的直接引用，支持尚未被文件枚举覆盖的模板。
-    for (const document of this.documents.values()) {
-      if (checkpoint && !await checkpoint(this.request.cancellation)) return;
-      if (!document || this.request.cancellation.isCancellationRequested) continue;
-      for (const node of document.nodes) {
-        if (node.tag.name !== 'import' && node.tag.name !== 'include') continue;
-        const target = await this.target(document, node);
-        if (!target) continue;
-        if (node.tag.name === 'import') document.imports.push(target);
-        else document.includes.push({ target, node });
+    // 限制在途快照数量，远程文件可并发读取，预算仍按枚举顺序结算。
+    const batchSize = 16;
+    for (let start = 0; start < count; start += batchSize) {
+      if (this.request.cancellation.isCancellationRequested || checkpoint && !await checkpoint(this.request.cancellation)) return;
+      const batch = pending.slice(start, Math.min(start + batchSize, count));
+      const snapshots = await Promise.all(batch.map((uri) => this.snapshotFor(uri)));
+      for (const [index, uri] of batch.entries()) this.addDocument(uri, snapshots[index]);
+    }
+    // 先处理枚举文件，再依次展开新发现的模板；每批最多传输 32 条路径。
+    let sources = [...this.documents.values()];
+    while (sources.length) {
+      const discovered: TemplateDocument[] = [];
+      let batch: TemplateReference[] = [];
+      for (const document of sources) {
+        if (this.request.cancellation.isCancellationRequested || checkpoint && !await checkpoint(this.request.cancellation)) return;
+        if (!document) continue;
+        for (const node of document.links) {
+          if (node.tag.name !== 'import' && node.tag.name !== 'include') continue;
+          const reference = this.reference(document, node);
+          if (reference) batch.push(reference);
+          if (batch.length === 32) {
+            await this.resolveReferences(batch, discovered);
+            if (this.request.cancellation.isCancellationRequested) return;
+            batch = [];
+          }
+        }
       }
+      if (batch.length) await this.resolveReferences(batch, discovered);
+      sources = discovered;
     }
     // 反向边只索引一次，递归追踪不重复扫描所有文件中的调用标签。
-    let edges = 0;
     for (const document of this.documents.values()) {
       if (checkpoint && !await checkpoint(this.request.cancellation)) return;
       if (!document || this.request.cancellation.isCancellationRequested) continue;
-      for (const include of document.includes) {
-        if (++edges > 10000) { this.incomplete = true; return; }
-        this.link(`${include.target}#root`, { document, node: include.node, transfer: false });
-      }
-      for (const node of document.nodes) {
-        if (node.tag.name !== 'template') continue;
-        for (const target of this.definitions(document, node)) {
-          if (++edges > 10000) { this.incomplete = true; return; }
-          this.link(`${target.document.uri}#${target.node.tag.start}`, { document, node, transfer: true });
-        }
+      if (!this.collectEdges(document)) {
+        this.incomplete = true; this.editable = false;
+        this.reader.navigation?.record({ code: 'budget', message: '模板调用边达到一万条上限，调用上下文可能不完整。', uri: document.uri });
+        return;
       }
     }
   }
 
+  /** 普通内容编辑只替换变更文件及受其定义影响的直接调用边。 */
+  private async updateDocuments(previous: CachedTemplateIndex, revision: NonNullable<WorkspaceReader['revision']>): Promise<boolean> {
+    const changed = new Set<string>();
+    for (const item of previous.dependencies) {
+      if (revision(item.uri) === item.revision) continue;
+      // 配置、目录、缺失文件或宿主规范化后的非原始 URI 均重新发现。
+      if (!previous.documents.get(item.uri)) return false;
+      changed.add(item.uri);
+    }
+    const seed = previous.documents.get(this.request.document.uri);
+    if (!seed) return false;
+    if (seed.version !== this.source.version || seed.text !== this.source.text) changed.add(seed.uri);
+    const updates = new Map<string, TemplateDocument>(), affected = new Set(changed), changedDefinitions = new Set<string>();
+    let weight = previous.weight;
+    for (const uri of changed) {
+      if (this.request.cancellation.isCancellationRequested) return false;
+      const old = previous.documents.get(uri)!;
+      const snapshot = uri === this.request.document.uri ? this.source : await this.reader.read(uri);
+      if (!snapshot || snapshot.text.length > 2_000_000) return false;
+      weight += snapshot.text.length - old.text.length;
+      const fresh = this.document(uri, snapshot, old.text === snapshot.text ? old : undefined);
+      // 新增、删除或改写路径可能改变发现范围和预算，重新按顺序发现文件。
+      const references = (doc: TemplateDocument) => doc.links.filter((node) => node.tag.name === 'import' || node.tag.name === 'include');
+      const before = references(old), after = references(fresh);
+      if (before.length !== after.length) return false;
+      const includes = new Map(old.includes.map((item) => [item.node, item.target]));
+      for (const [i, node] of after.entries()) {
+        const original = before[i]!;
+        if (original.tag.name !== node.tag.name || attribute(old.text, original, 'src') !== attribute(fresh.text, node, 'src')) return false;
+        const target = includes.get(original);
+        if (target) fresh.includes.push({ target, node });
+      }
+      fresh.imports.push(...old.imports);
+      if (fresh.definitions.size !== old.definitions.size || [...fresh.definitions].some(([name, nodes]) => {
+        const original = old.definitions.get(name);
+        return original?.length !== nodes.length || nodes.some((node, index) => node.tag.start !== original[index]!.tag.start);
+      })) changedDefinitions.add(uri);
+      updates.set(uri, fresh);
+    }
+    if (weight > 8_000_000) return false;
+    const order = new Map<string, number>();
+    for (const [uri, document] of previous.documents) {
+      order.set(uri, order.size);
+      this.documents.set(uri, updates.get(uri) ?? document);
+      if (document?.imports.some((target) => changedDefinitions.has(target))) affected.add(uri);
+    }
+    this.edgeCount = previous.edgeCount;
+    for (const [key, calls] of previous.incoming) {
+      if (!calls.some((call) => affected.has(call.document.uri))) { this.incoming.set(key, calls); continue; }
+      const kept = calls.filter((call) => !affected.has(call.document.uri));
+      this.edgeCount -= calls.length - kept.length;
+      if (kept.length) this.incoming.set(key, kept);
+    }
+    // 共享数组只读，首次写入时复制，再按原文件顺序合并。
+    const touched = new Set<string>();
+    for (const uri of affected) {
+      if (!this.collectEdges(this.documents.get(uri)!, touched)) {
+        this.documents.clear(); this.incoming.clear(); this.edgeCount = 0;
+        return false;
+      }
+    }
+    for (const key of touched) this.incoming.get(key)!.sort((a, b) => order.get(a.document.uri)! - order.get(b.document.uri)!);
+    for (const [key, paths] of previous.candidates) this.candidates.set(key, paths);
+    this.bytes = weight;
+    this.incomplete = !previous.complete;
+    return true;
+  }
+
+  /** 单文件的边按源码顺序写入，全量和增量共用同一预算。 */
+  private collectEdges(document: TemplateDocument, touched?: Set<string>): boolean {
+    for (const include of document.includes) {
+      if (this.edgeCount >= 10000) return false;
+      this.link(`${include.target}#root`, { document, node: include.node, transfer: false }, touched);
+    }
+    for (const node of document.links) {
+      if (node.tag.name !== 'template') continue;
+      for (const target of this.definitions(document, node)) {
+        if (this.edgeCount >= 10000) return false;
+        this.link(`${target.document.uri}#${target.node.tag.start}`, { document, node, transfer: true }, touched);
+      }
+    }
+    return true;
+  }
+
   /** 为确定的目标记录实际调用边，保留同文件中的不同调用位置。 */
-  private link(key: string, call: TemplateCall): void {
-    const incoming = this.incoming.get(key) ?? [];
+  private link(key: string, call: TemplateCall, touched?: Set<string>): void {
+    let incoming = this.incoming.get(key) ?? [];
+    if (touched && !touched.has(key)) { incoming = [...incoming]; touched.add(key); }
     incoming.push(call);
     this.incoming.set(key, incoming);
+    this.edgeCount++;
   }
 
   /** import 仅公开目标文件自身定义的模板，不转发其导入的模板。 */
@@ -235,27 +472,39 @@ class TemplateProject {
     const name = attribute(document.text, call, 'is');
     if (name === undefined) return [];
     const candidates = [document, ...document.imports.flatMap((uri) => this.documents.get(uri) ?? [])];
-    return candidates.flatMap((target) => target.nodes
-      .filter((node) => node.tag.name === 'template' && attribute(target.text, node, 'name') === name)
-      .map((node) => ({ document: target, node })));
+    return candidates.flatMap((target) => (target.definitions.get(name) ?? []).map((node) => ({ document: target, node })));
   }
 
   /** 记录当前文件中实际可见的循环，带上原始绑定位置与版本。 */
   private scope(document: TemplateDocument, offset: number): TemplateScope {
-    return { uri: document.uri, bindings: localBindings(document.text, document.nodes, offset), ...(document.version === undefined ? {} : { version: document.version }) };
+    const cache = document.scopes ??= { positions: new Map(), weight: 0 };
+    const cached = cache.positions.get(offset);
+    if (cached) return cached;
+
+    const bindings = localBindings(document.text, templateNodes(document.text), offset);
+    const scope = { uri: document.uri, bindings, ...(document.version === undefined ? {} : { version: document.version }) };
+    // 按源码长度分配预算，计入绑定对象及其字符串，避免查询位置无限累积。
+    const budget = Math.min(65536, document.text.length + 64);
+    const weight = bindings.reduce((total, binding) => total + 64 + binding.name.length + (binding.collection?.length ?? 0), 64);
+    if (weight <= budget) {
+      if (cache.weight + weight > budget) { cache.positions.clear(); cache.weight = 0; }
+      cache.positions.set(offset, scope);
+      cache.weight += weight;
+    }
+    return scope;
   }
 
   /** 反向追踪调用位置；不同页面保留候选，循环模板不会无限展开。 */
   private contexts(document: TemplateDocument, offset: number, seen: ReadonlySet<string>): TemplateContext[] {
     if (this.request.cancellation.isCancellationRequested) return [];
     if (++this.paths > 4000 || seen.size >= 32) { this.reader.navigation?.record({ code: 'budget', message: '模板调用路径超过四千条或三十二层上限，后续上下文未展开。' }); return []; }
-    const owner = ownerAt(document.text, document.nodes, offset);
+    const owner = ownerAt(document.text, document.links, offset);
     const key = `${document.uri}#${owner?.tag.start ?? 'root'}`;
     if (seen.has(key)) { this.reader.navigation?.record({ code: 'cycle', message: '模板引用形成循环，已终止当前循环分支。', uri: document.uri }); return []; }
     const visited = new Set(seen).add(key);
     const local = this.scope(document, offset);
     const result: TemplateContext[] = owner ? [] : [{ uri: document.uri, scopes: [local] }];
-    for (const call of this.incoming.get(key) ?? []) {
+    for (const call of (this.snapshot?.incoming ?? this.incoming).get(key) ?? []) {
       if (result.length >= 64) { this.reader.navigation?.record({ code: 'budget', message: '模板调用来源达到六十四个候选上限，后续来源未展开。' }); break; }
       const caller = call.document;
       const transfer: TemplateScope[] = call.transfer ? [{ uri: caller.uri, bindings: [], data: templateData(caller.text, call.node), ...(caller.version === undefined ? {} : { version: caller.version }) }] : [];
@@ -270,11 +519,36 @@ class TemplateProject {
   /** 给语义端口传递模板上下文，模板模块不解析 TypeScript。 */
   async expression(expression: TemplateExpression): Promise<TemplateExpression> {
     await this.index();
-    const document = this.documents.get(this.request.document.uri);
-    const contexts = document ? this.contexts(document, this.request.offset, new Set()) : [];
+    return this.expressionAt(expression, this.request.offset);
+  }
+
+  /** 整批只建立一次调用图；每个表达式独立计算位置和路径预算。 */
+  async expressions(expressions: readonly TemplateExpression[]): Promise<TemplateExpression[]> {
+    await this.index();
+    const result: TemplateExpression[] = [];
+    for (const expression of expressions) {
+      if (this.request.cancellation.isCancellationRequested || this.request.checkpoint && !await this.request.checkpoint(this.request.cancellation)) return [];
+      result.push(this.expressionAt(expression, expression.range.start));
+    }
+    return result;
+  }
+
+  /** 交还异步诊断前核对调用图依赖，防止编辑期间发布旧坐标。 */
+  current(): boolean {
+    if (this.request.cancellation.isCancellationRequested) return false;
+    const revision = this.reader.revision;
+    return !revision || !this.reader.capture || !!this.reader.navigation?.active && !this.reader.navigation.issuesOnly
+      || !!this.snapshot && this.snapshot.dependencies.every((item) => revision(item.uri) === item.revision);
+  }
+
+  /** 在已准备的图中按实际位置提取循环和模板传参。 */
+  private expressionAt(expression: TemplateExpression, offset: number): TemplateExpression {
+    this.paths = 0;
+    const document = (this.snapshot?.documents ?? this.documents).get(this.request.document.uri);
+    const contexts = document ? this.contexts(document, offset, new Set()) : [];
     if (!contexts.length) this.reader.navigation?.record({ code: 'context', message: '没有找到当前位置对应的实际页面调用及模板传参，不能借用其他页面的同名字段。', uri: this.request.document.uri });
     else this.reader.navigation?.record({ code: 'context', message: `沿实际模板调用得到 ${contexts.length} 个页面上下文。`, uri: this.request.document.uri });
-    const bindings = document ? localBindings(document.text, document.nodes, this.request.offset) : expression.bindings;
+    const bindings = document ? this.scope(document, offset).bindings : expression.bindings;
     return { ...expression, bindings, contexts };
   }
 }
@@ -321,6 +595,37 @@ export function createTemplateResolver(reader: WorkspaceReader, scripts: ScriptD
       }
       return scripts.analyze(request, await new TemplateProject(reader, request, options(request.document.uri)).expression(expression));
     },
+    /** 页面表达式共用一次线程查询，具名模板和独立片段仍按调用位置传参。 */
+    ...(scripts.diagnoseExpressions ? { async diagnoseExpressions(request: LanguageRequest, expressions: readonly TemplateExpression[]) {
+      const nodes = templateNodes(request.document.text);
+      const local = expressions.map((expression) => !ownerAt(request.document.text, nodes, expression.range.start));
+      const direct = expressions.filter((_, index) => local[index]);
+      const results = Array<readonly import('../../api').Diagnostic[] | undefined>(expressions.length);
+      const checked = direct.length ? await scripts.diagnoseExpressions!(request, direct) : [];
+      let cursor = 0, hasContext: boolean | undefined;
+      const inherited: TemplateExpression[] = [], positions: number[] = [];
+      for (const [index, expression] of expressions.entries()) {
+        if (request.cancellation.isCancellationRequested || request.checkpoint && !await request.checkpoint(request.cancellation)) return [];
+        const candidate = { ...request, offset: expression.range.start };
+        if (local[index]) {
+          results[index] = checked[cursor++];
+          if (results[index] !== undefined) continue;
+          hasContext ??= await scripts.hasContext?.(candidate) ?? false;
+          if (hasContext) continue;
+        }
+        inherited.push(expression);
+        positions.push(index);
+      }
+      if (inherited.length && !request.cancellation.isCancellationRequested) {
+        const project = new TemplateProject(reader, request, options(request.document.uri));
+        const prepared = await project.expressions(inherited);
+        if (prepared.length !== inherited.length || !project.current()) return [];
+        const checked = await scripts.diagnoseExpressions!(request, prepared);
+        if (!project.current()) return [];
+        positions.forEach((position, index) => { results[position] = checked[index]; });
+      }
+      return results;
+    } } : {}),
     /** 普通页面优先直接补全，具名模板和独立片段沿实际调用图传递作用域。 */
     async complete(request, expression) {
       if (request.cancellation.isCancellationRequested || !scripts.complete) return [];

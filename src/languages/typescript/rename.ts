@@ -1,4 +1,5 @@
 import ts from 'typescript';
+import { syntaxSource } from './parsed-source';
 import type { Definition, LanguageRequest, TextEdit, WorkspaceReader } from '../../api';
 import { ScriptProject } from './project';
 import type { ScriptOptions } from './project';
@@ -68,7 +69,7 @@ export async function renameScript(reader: WorkspaceReader, request: LanguageReq
   } };
   const first = scriptTargets[0]!;
   const original = await readerSnapshot.read(first.uri);
-  const parsed = original && ts.createSourceFile(first.uri, original.text, ts.ScriptTarget.Latest, true);
+  const parsed = original && syntaxSource(first.uri, original.text);
   const declared = parsed && nodeAt(parsed, first.range.start);
   const oldName = declared && (ts.isIdentifier(declared) || ts.isStringLiteralLike(declared)) ? declared.text : original?.text.slice(first.range.start, first.range.end);
   if (!oldName) return [];
