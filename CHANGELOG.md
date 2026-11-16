@@ -2,6 +2,20 @@
 
 发版时根据当前 tag 与之前正式版本之间的提交记录，按当前发布版本号分类记录变更，并保留历史版本说明。
 
+## [0.0.6](https://github.com/MiniProgramLab/miniapp/compare/v0.0.5...v0.0.6) - 2026-11-16
+
+### 新增功能
+
+- 统一解析缓存并增强样式与历史视图语义（[4ea3626](https://github.com/MiniProgramLab/miniapp/commit/4ea36265690131e2a5412a0049bea3cbc0418a8a)）
+
+### 性能优化
+
+- 优化语义缓存与模板批量分析（[7da049a](https://github.com/MiniProgramLab/miniapp/commit/7da049a4c99469c21ef7ab14ff54be2cf9bd9c55)）
+
+### 工程维护
+
+- 发布 0.0.6 版本（[7eadd46](https://github.com/MiniProgramLab/miniapp/commit/7eadd4699605ed9b262b94502a9217d3f5874db6)）
+
 ## [0.0.5](https://github.com/MiniProgramLab/miniapp/compare/v0.0.4...v0.0.5) - 2026-11-06
 
 ### 性能优化
