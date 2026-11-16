@@ -335,6 +335,23 @@ test('深层别名受预算限制，返回可检查的部分表达式', async ()
   assert.ok(hover!.description.includes('预算'));
 });
 
+test('重复别名复用仍保留求值预算，不绕过大量声明的展开上限', async () => {
+  const properties = Array.from({ length: 100 }, (_, at) => `prop-${at}:$tone;`).join('\n');
+  const hover = await fixture({ 'index.scss': `$seed:4px; $alias:$seed; $tone:$alias; @mixin box {${properties}} a {@include bo|x;}` }).hover();
+  const value = expanded(hover);
+  assert.ok(value.includes('prop-0:4px;'));
+  assert.ok(hover!.description.includes('预算'));
+  assert.ok(value.includes('$tone'), '超出原始预算的部分仍保留表达式');
+});
+
+test('重复引用不串模块配置和参数默认值，也不重复显示中间声明', async () => {
+  const hover = await fixture({ 'index.scss': '@use "theme" as ui with ($base:6px); a {@include ui.bo|x(9px);}',
+    '_theme.scss': '$base:3px !default; $tone:$base; @mixin box($first:$tone,$second:$first) {width:$first; height:$second; gap:$tone; padding:$tone;}' }).hover();
+  const value = expanded(hover);
+  for (const declaration of ['width:9px;', 'height:9px;', 'gap:6px;', 'padding:6px;']) assert.ok(value.includes(declaration));
+  assert.ok(!value.includes('$'));
+});
+
 test('冷缓存与热缓存查询都保持相同结果并报告实际耗时', async (context) => {
   const files: Record<string, string> = { 'index.scss': '@use "module0" as ui; a { @include ui.bo|x; }' };
   for (let at = 0; at < 11; at++) files[`_module${at}.scss`] = at < 10 ? `@forward "module${at + 1}";` : '$base:4px; $gap:$base; /// 布局\n@mixin box($size:$gap) { width:$size; padding:$gap; }';

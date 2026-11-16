@@ -108,11 +108,13 @@ export function createRenameFeatures(reader: WorkspaceReader, scripts: ScriptDef
         for (const match of document.text.matchAll(pattern)) {
           const offset = match.index;
           if (/[$\p{ID_Continue}]/u.test(document.text[offset - 1] ?? '') || /[$\p{ID_Continue}]/u.test(document.text[offset + match[0].length] ?? '')) continue;
-          const candidateRequest: LanguageRequest = { document: { uri, text: document.text, version: document.version ?? 0, languageId: 'wxml' }, offset, cancellation: request.cancellation };
+          if (request.cancellation.isCancellationRequested) return [];
+          const candidateRequest: LanguageRequest = onlyDocument && uri === request.document.uri ? { ...request, offset }
+            : { document: { uri, text: document.text, version: document.version ?? 0, languageId: 'wxml' }, offset, cancellation: request.cancellation };
           const candidate = await prepare(candidateRequest, references && !onlyDocument);
           if (!candidate || !references && candidate.name !== target.name || !candidate.definitions.some((definition) => identities.has(identity(definition)))) continue;
-          const shadow = scriptExpression(candidateRequest)?.bindings.find((binding) => binding.name === newName);
-          if (!references && shadow && !identities.has(identity({ uri, range: shadow.range }))) throw new Error(`新名称 ${newName} 会被模板中的循环变量遮蔽。`);
+          const shadow = !references && scriptExpression(candidateRequest)?.bindings.find((binding) => binding.name === newName);
+          if (shadow && !identities.has(identity({ uri, range: shadow.range }))) throw new Error(`新名称 ${newName} 会被模板中的循环变量遮蔽。`);
           if (!references && candidate.definitions.some((definition) => !identities.has(identity(definition)))) throw new Error('同一模板引用对应多个不同声明，重命名会影响其他页面，已停止生成编辑。');
           if (references && !includeDeclaration && identities.has(identity({ uri, range: candidate.range }))) continue;
           edits.set(identity({ uri, range: candidate.range }), { uri, range: candidate.range, newText: newName, oldText: candidate.name, ...(document.version === undefined ? {} : { version: document.version }) });
@@ -128,7 +130,16 @@ export function createRenameFeatures(reader: WorkspaceReader, scripts: ScriptDef
   }
   return { prepare, provide: (request, newName) => collect(request, newName), highlights: {
     /** 本地高亮复用声明身份，仅扫描当前模板且不运行全工程脚本引用查询。 */
-    provide: async (request) => (await collect(request, undefined, true, true)).filter((item) => item.uri === request.document.uri).map((item) => item.range),
+    async provide(request) {
+      let edits: readonly TextEdit[];
+      if (reader.capture && reader.revision) {
+        // 本次高亮共用脚本图，返回前核对整次查询观察到的依赖。
+        const batch = await reader.capture(() => collect({ ...request, analysisScope: {} }, undefined, true, true));
+        if (request.cancellation.isCancellationRequested || batch.dependencies.some((item) => reader.revision!(item.uri) !== item.revision)) return [];
+        edits = batch.value;
+      } else edits = await collect(request, undefined, true, true);
+      return edits.filter((item) => item.uri === request.document.uri).map((item) => item.range);
+    },
   }, references: {
     /** 编辑内容仅供共享收集器使用，引用结果只暴露位置和版本。 */
     provide: async (request, includeDeclaration) => (await collect(request, undefined, includeDeclaration)).map(({ uri, range, version }) => ({ uri, range, ...(version === undefined ? {} : { version }) })),

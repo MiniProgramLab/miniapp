@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LanguageRequest, WorkspaceReader } from '../src/api';
+import { clearModuleCache, scriptModules } from '../src/languages/wxml/wxs';
 import { queryWxs } from '../src/languages/typescript/wxs';
 import { ScriptProject } from '../src/languages/typescript/project';
 import ts from 'typescript';
@@ -48,4 +49,21 @@ test('模型精简注释仍保留类型和链接，TS 参数与 JS 类型注解�
       assert.match(ts.displayPartsToString(symbol.getDocumentationComment(checker)), /参数说明/);
     }
   }
+});
+
+test('模块清单按 URI、正文和版本复用，旧内联坐标保持独立', () => {
+  const text = '<wxs module="lib" src="./fmt.wxs"/><wxs module="inline">var n=1;</wxs>';
+  const request: LanguageRequest = { document: { text, uri: 'memfs:///one/page.wxml', version: 2, languageId: 'wxml' }, offset: 3, cancellation: { isCancellationRequested: false } };
+  const initial = scriptModules(request);
+  assert.equal(scriptModules({ ...request, document: { ...request.document }, offset: 21 }), initial);
+  const moved = scriptModules({ ...request, document: { ...request.document, uri: 'memfs:///two/page.wxml' } });
+  assert.equal(moved[0]?.uri, 'memfs:///two/fmt.wxs');
+  assert.equal(moved[1]?.uri, 'memfs:///two/page.wxml');
+  const updated = scriptModules({ ...request, document: { ...request.document, version: 3 } });
+  assert.equal(updated[1]?.inline?.version, 3);
+  assert.equal(initial[1]?.inline?.version, 2);
+  const edited = scriptModules({ ...request, document: { ...request.document, text: ' ' + text } });
+  assert.equal(edited[1]!.inline!.range.start, initial[1]!.inline!.range.start + 1);
+  clearModuleCache();
+  assert.notEqual(scriptModules(request), initial);
 });

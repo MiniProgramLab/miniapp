@@ -45,7 +45,29 @@ exports.run = async function run() {
     assert.ok(typed);
     const typedDocument = await vscode.workspace.openTextDocument(typed.targetUri ?? typed.uri);
     assert.equal(typedDocument.getText(typed.targetSelectionRange ?? typed.range), 'label');
+    // 连续移动声明和模板后，复用的类型及两个方向的坐标仍属于当前草稿。
+    const moveDeclaration = new vscode.WorkspaceEdit(); moveDeclaration.insert(typedDocument.uri, new vscode.Position(0, 0), '\n');
+    assert.equal(await vscode.workspace.applyEdit(moveDeclaration), true);
+    const moved = await vscode.commands.executeCommand('vscode.executeDefinitionProvider', complex.uri, complexPosition);
+    const movedTarget = moved.find((item) => (item.targetUri ?? item.uri).fsPath === typedDocument.uri.fsPath);
+    assert.equal((movedTarget.targetSelectionRange ?? movedTarget.range).start.line, 1);
+    const moveTemplate = new vscode.WorkspaceEdit(); moveTemplate.insert(complex.uri, new vscode.Position(0, 0), '\n');
+    assert.equal(await vscode.workspace.applyEdit(moveTemplate), true);
+    const movedPosition = complex.positionAt(complex.getText().indexOf('field_label') + 3);
+    const movedHover = await vscode.commands.executeCommand('vscode.executeHoverProvider', complex.uri, movedPosition);
+    const cachedHover = movedHover.find((item) => item.contents.some((content) => content.value.includes('复杂字段说明')));
+    assert.ok(cachedHover); assert.equal(complex.getText(cachedHover.range), 'field_label');
+    const typeStart = typedDocument.getText().indexOf('label:string') + 'label:'.length;
+    const changeType = new vscode.WorkspaceEdit(); changeType.replace(typedDocument.uri, new vscode.Range(typedDocument.positionAt(typeStart), typedDocument.positionAt(typeStart + 6)), 'boolean');
+    assert.equal(await vscode.workspace.applyEdit(changeType), true);
+    const changedHover = await vscode.commands.executeCommand('vscode.executeHoverProvider', complex.uri, movedPosition);
+    assert.ok(changedHover.some((item) => item.contents.some((content) => content.value.includes('boolean'))), '语义修改不能继续显示旧类型');
     assert.ok(!Object.keys(require.cache).some((filename) => filename.endsWith('/miniprogramlab.vscode/dist/typescript.cjs')), '语义查询必须在线程中加载编译器');
+    // 原生宿主使用本地用户存储 URI 时，也必须真正写出字节码缓存。
+    if (process.env.MINIAPP_HOST_PROFILE && process.env.NODE_DISABLE_COMPILE_CACHE !== '1' && !process.env.NODE_COMPILE_CACHE && typeof require('node:module').enableCompileCache === 'function') {
+      const cacheDirectory = path.join(process.env.MINIAPP_HOST_PROFILE, 'User', 'globalStorage', 'miniprogramlab.miniapp', 'bytecode');
+      assert.ok((await fs.readdir(cacheDirectory)).length, '实际宿主未生成编译器字节码缓存');
+    }
     /** 只观察本插件的问题码，等待明确状态后继续。 */
     async function count(expected) {
       const deadline = Date.now() + 5000;

@@ -1,11 +1,21 @@
 import type { LanguageRequest, ScriptModule, TemplateExpression } from '../../api';
+import { createParseCache } from '../../core/parse-cache';
 import { expressionAt } from './expression';
 import { scanTags } from './parser';
 
-/** WXS 只在所属模板中可见，注释及内联脚本中的伪标签由词法器排除。 */
-export function scriptModules(request: LanguageRequest): ScriptModule[] {
+/** 文档地址和版本决定相对引用与内联坐标，正文按快照核对。 */
+const moduleCache = createParseCache<readonly ScriptModule[]>({
+  maxEntries: 8, maxCharacters: 1_000_000, maxFileCharacters: 250_000, maxWeight: 16_000,
+  weight: (modules) => modules.length,
+});
+
+/** 卸载 WXML 功能时释放模块清单。 */
+export function clearModuleCache(): void { moduleCache.clear(); }
+
+/** 从真实 WXS 标签收集模块，注释及内联脚本中的伪标签由词法器排除。 */
+function collectModules({ text, uri, version }: LanguageRequest['document']): readonly ScriptModule[] {
+  if (!text.includes('<wxs')) return [];
   const modules: ScriptModule[] = [];
-  const { text, uri, version } = request.document;
   for (const tag of scanTags(text)) {
     if (tag.name !== 'wxs' || tag.closing) continue;
     const nameRange = tag.attributes.find((attribute) => attribute.name === 'module')?.valueRange;
@@ -26,6 +36,11 @@ export function scriptModules(request: LanguageRequest): ScriptModule[] {
   }
   // 同一 WXML 的重复模块名由后声明覆盖，与运行时模块作用域保持一致。
   return [...new Map(modules.map((module) => [module.name, module])).values()];
+}
+
+/** 同一文档快照的各个查询位置共享模块清单。 */
+export function scriptModules({ document }: LanguageRequest): readonly ScriptModule[] {
+  return moduleCache.read({ uri: document.uri, text: document.text, mode: String(document.version) }, () => collectModules(document));
 }
 
 /** 所有模板语义入口统一附带 WXS 作用域，内联脚本沿真实偏移查询。 */

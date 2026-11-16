@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import ts from 'typescript';
-import type { LanguageRequest, WorkspaceReader } from '../src/api';
+import type { LanguageRequest, TemplateExpression, TemplateScope, WorkspaceReader } from '../src/api';
 import { createWorkspaceRevisions } from '../src/core/workspace-revisions';
 import { createScriptResolver } from '../src/languages/typescript';
 import { ScriptProject } from '../src/languages/typescript/project';
 import { Values } from '../src/languages/typescript/values';
+import { queryContext } from '../src/languages/typescript/query';
+import { analyzeTemplate } from '../src/languages/typescript/analysis';
 
 /** 每个场景独立保存声明、草稿修订和真实模板坐标。 */
 function fixture(input: Record<string, string>) {
@@ -18,6 +20,85 @@ function fixture(input: Record<string, string>) {
   const query = (text: string): LanguageRequest => ({ document: { uri: root + 'page.wxml', text: '{{' + text + '}}', version: 1, languageId: 'wxml' }, offset: 2 + text.length, cancellation: { isCancellationRequested: false }, deferCompletionDetails: true });
   return { root, documents, revisions, reader, query };
 }
+
+test('正文编辑复用配置，配置变更和新建近层配置仍使编译选项失效', async () => {
+  const graph = fixture({ 'tsconfig.json': '{"compilerOptions":{"strictNullChecks":true}}', 'page.ts': 'import type {Model} from "./types";Page({data:{model:{} as Model}});', 'types.ts': 'export interface Model {title:string}' });
+  const reads: string[] = [];
+  const reader: WorkspaceReader = { ...graph.reader, read: async (uri) => { reads.push(uri); return graph.reader.read(uri); } };
+  const create = () => new ScriptProject(reader, graph.query('model.'), {}).create();
+  const first = await create(), warm = await create();
+  assert.equal(first!.program, warm!.program);
+  graph.documents.set(graph.root + 'types.ts', 'export interface Model {title:number}');
+  graph.revisions.changed(graph.root + 'types.ts', graph.root); reads.length = 0;
+  assert.equal((await create())!.program.getCompilerOptions().strictNullChecks, true);
+  assert.ok(!reads.some((uri) => /(?:tsconfig|jsconfig)\.json$/.test(uri)), '正文编辑不重复读取未变化配置');
+  graph.documents.set(graph.root + 'tsconfig.json', '{"compilerOptions":{"strictNullChecks":false}}');
+  graph.revisions.changed(graph.root + 'tsconfig.json', graph.root);
+  assert.equal((await create())!.program.getCompilerOptions().strictNullChecks, false);
+  graph.documents.set(graph.root + 'sub/page.ts', 'Page({data:{value:1}});');
+  const nested = { ...graph.query('value'), document: { ...graph.query('value').document, uri: graph.root + 'sub/page.wxml' } };
+  assert.equal((await new ScriptProject(reader, nested, {}).create())!.program.getCompilerOptions().strictNullChecks, false);
+  graph.documents.set(graph.root + 'sub/tsconfig.json', '{"compilerOptions":{"strictNullChecks":true}}');
+  graph.revisions.changed(graph.root + 'sub/tsconfig.json', graph.root, true);
+  assert.equal((await new ScriptProject(reader, nested, {}).create())!.program.getCompilerOptions().strictNullChecks, true);
+});
+
+test('成员诊断只检查当前名称，映射字段、拼写修复及事件类型仍保持准确', async () => {
+  const fields = Array.from({ length: 200 }, (_, index) => `field${index}:string;`).join('');
+  const graph = fixture({ 'page.ts': `interface Base {${fields}} type Model = {[K in keyof Base as \`mapped_\${K & string}\`]:Base[K]};Page({data:{model:{} as Model}});` });
+  const request = graph.query('model.mapped_field20');
+  const expression = { text: 'model.mapped_field20', range: { start: 2, end: 22 }, bindings: [] };
+  const project = new ScriptProject(graph.reader, request, {}), context = await queryContext(project, request, expression);
+  assert.ok(context);
+  let expanded = 0, enumerated = 0;
+  const actual = context.values.checker;
+  const checker = new Proxy(actual, { get(target, key) {
+    if (key === 'getTypeOfSymbolAtLocation') return (...args: Parameters<ts.TypeChecker['getTypeOfSymbolAtLocation']>) => { expanded++; return target.getTypeOfSymbolAtLocation(...args); };
+    if (key === 'getPropertiesOfType') return (...args: Parameters<ts.TypeChecker['getPropertiesOfType']>) => { enumerated++; return target.getPropertiesOfType(...args); };
+    return Reflect.get(target, key);
+  } });
+  const values = new Values(checker, () => false, () => undefined);
+  const valid = analyzeTemplate(project, request, expression, undefined, { ...context, values }, true);
+  assert.deepEqual(valid?.diagnostics, []);
+  assert.equal(expanded, 0, '存在性诊断不能展开无关成员的类型');
+  assert.equal(enumerated, 0, '单成员存在性诊断不能完整枚举复杂类型');
+  const missing = { ...expression, text: 'model.mapped_field20x', range: { start: 2, end: 23 } };
+  const result = analyzeTemplate(project, request, missing, undefined, context, false)!;
+  assert.deepEqual(result.diagnostics.map((item) => [item.code, item.range]), [['unknown-member', { start: 8, end: 23 }]]);
+  assert.ok(result.actions.some((action) => action.title === '改为 mapped_field20'));
+  const event = analyzeTemplate(project, request, { ...expression, event: true }, undefined, context, true);
+  assert.equal(event?.diagnostics[0]?.code, 'invalid-handler');
+});
+
+test('批内循环与传参复用不泄露 WXS 模块，不同绑定和版本保持独立', async () => {
+  const graph = fixture({ 'page.ts': 'Page({data:{rows:[{left:1}],others:[{right:2}],outer:3}});' });
+  const request = { ...graph.query('value.left'), analysisScope: {} };
+  const project = new ScriptProject(graph.reader, request, {});
+  const expression: TemplateExpression = { text: 'value.left', range: { start: 2, end: 12 }, bindings: [] };
+  /** 显式传参建立独立模板边界，外层名称不能直接继承。 */
+  const scopes = (collection: string, version: number): TemplateScope[] => [
+    { uri: request.document.uri, version, bindings: [{ name: 'item', kind: 'item', collection, range: { start: 20, end: 24 } }] },
+    { uri: graph.root + 'shared.wxml', version, bindings: [], data: { text: 'value:item', range: { start: 40, end: 50 } } },
+  ];
+  const first = await queryContext(project, request, { ...expression, modules: [{ name: 'kit', uri: 'memfs:///kit.wxs', nameRange: { start: 1, end: 4 } }] }, scopes('rows', 1));
+  assert.ok(first?.roots.has('kit'));
+  for (const [collection, version, expected] of [['rows', 1, 'left'], ['others', 2, 'right'], ['rows', 1, 'left']] as const) {
+    const context = await queryContext(project, request, expression, scopes(collection, version));
+    assert.ok(context);
+    assert.ok(!context.roots.has('outer') && !context.roots.has('item') && !context.roots.has('kit'));
+    assert.deepEqual([...context.values.fields(context.roots.get('value')![0]!).keys()], [expected]);
+    assert.equal(context.dataReferences.get('value')?.version, version);
+  }
+});
+
+test('页面根字段超过缓存上限时，重复模板传参仍隔离外层名称', async () => {
+  const fields = Array.from({ length: 4100 }, (_, at) => `field${at}:${at}`).join(',');
+  const graph = fixture({ 'page.ts': `Page({data:{${fields}}});` });
+  const request = { ...graph.query('selected'), analysisScope: {} }, project = new ScriptProject(graph.reader, request, {});
+  const expression = { text: 'selected', range: { start: 2, end: 10 }, bindings: [] };
+  const scopes = [{ uri: request.document.uri, version: 1, bindings: [], data: { text: 'selected:field0', range: { start: 20, end: 35 } } }];
+  for (let at = 0; at < 2; at++) assert.deepEqual([...(await queryContext(project, request, expression, scopes))!.roots.keys()], ['selected']);
+});
 
 test('复杂类型的独立导入并行等待，共享文件和目录只探测一次', { timeout: 5000 }, async () => {
   const graph = fixture({

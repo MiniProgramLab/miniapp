@@ -1,4 +1,4 @@
-import type { Cancellation, LanguageRequest, NavigationStep, ProjectFileResolver, ProjectPathQuery, ScriptDefinitionResolver, TemplateContext, TemplateExpression, TemplateScope, WorkspaceDependency, WorkspaceReader, WorkspaceText } from '../../api';
+import type { Cancellation, LanguageRequest, LanguageResult, NavigationStep, ProjectFileResolver, ProjectPathQuery, ScriptDefinitionResolver, TemplateContext, TemplateExpression, TemplateScope, WorkspaceDependency, WorkspaceReader, WorkspaceText } from '../../api';
 import { attribute, localBindings, ownerAt, templateData, templateLinks, templateNodes } from './template-document';
 import type { TemplateNode } from './template-document';
 
@@ -561,6 +561,57 @@ export async function componentContexts(reader: WorkspaceReader, request: Langua
 
 /** 装饰脚本导航端口，使独立模板可通过调用图继承页面上下文。 */
 export function createTemplateResolver(reader: WorkspaceReader, scripts: ScriptDefinitionResolver, options: (uri: string) => TemplateOptions = () => ({})): ScriptDefinitionResolver {
+  /** 仅同一批次、同一草稿共享页面判定，文件或目录修订变化时重查。 */
+  const pageContexts = new WeakMap<object, { document: LanguageRequest['document']; value: boolean; dependencies: readonly WorkspaceDependency[] }>();
+  /** 缓存命中也向当前调用者登记原依赖。 */
+  async function pageContext(request: LanguageRequest): Promise<boolean> {
+    const { analysisScope, document } = request;
+    if (!analysisScope || !reader.capture || !reader.revision) return await scripts.hasContext?.(request) ?? false;
+    const cached = pageContexts.get(analysisScope);
+    if (cached?.document === document && cached.dependencies.every((item) => reader.revision!(item.uri) === item.revision)) return cached.value;
+    const checked = await reader.capture(() => scripts.hasContext?.(request) ?? false);
+    if (!request.cancellation.isCancellationRequested) pageContexts.set(analysisScope, { document, ...checked });
+    return checked.value;
+  }
+  /** 按位置区分页面与具名模板，整次检查共用页面上下文结论。 */
+  function contextualBatch<T>(check: (request: LanguageRequest, expressions: readonly TemplateExpression[]) => LanguageResult<readonly (T | undefined)[]>) {
+    return async (request: LanguageRequest, expressions: readonly TemplateExpression[]): Promise<readonly (T | undefined)[]> => {
+      if (!expressions.length || request.cancellation.isCancellationRequested) return [];
+      const nodes = templateNodes(request.document.text);
+      const results = Array<T | undefined>(expressions.length);
+      let hasContext: boolean | undefined;
+      for (let start = 0; start < expressions.length; start += 32) {
+        if (request.cancellation.isCancellationRequested) return [];
+        const group = expressions.slice(start, start + 32);
+        const local = group.map((expression) => !ownerAt(request.document.text, nodes, expression.range.start));
+        const direct = group.filter((_, index) => local[index]);
+        const checked = direct.length ? await check(request, direct) : [];
+        if (checked.length !== direct.length) return [];
+        let cursor = 0;
+        const inherited: TemplateExpression[] = [], positions: number[] = [];
+        for (const [index, expression] of group.entries()) {
+          if (request.cancellation.isCancellationRequested || request.checkpoint && !await request.checkpoint(request.cancellation)) return [];
+          if (local[index]) {
+            const value = checked[cursor++];
+            results[start + index] = value;
+            if (value !== undefined) continue;
+            hasContext ??= await pageContext({ ...request, offset: expression.range.start });
+            if (hasContext) continue;
+          }
+          inherited.push(expression);
+          positions.push(start + index);
+        }
+        if (!inherited.length) continue;
+        const project = new TemplateProject(reader, request, options(request.document.uri));
+        const prepared = await project.expressions(inherited);
+        if (prepared.length !== inherited.length || !project.current()) return [];
+        const resolved = await check(request, prepared);
+        if (resolved.length !== inherited.length || !project.current()) return [];
+        positions.forEach((position, index) => { results[position] = resolved[index]; });
+      }
+      return request.cancellation.isCancellationRequested ? [] : results;
+    };
+  }
   return {
     /** 上下文存在性由脚本模块确认，模板模块不解析脚本语法。 */
     hasContext: (request) => scripts.hasContext?.(request) ?? false,
@@ -595,37 +646,9 @@ export function createTemplateResolver(reader: WorkspaceReader, scripts: ScriptD
       }
       return scripts.analyze(request, await new TemplateProject(reader, request, options(request.document.uri)).expression(expression));
     },
-    /** 页面表达式共用一次线程查询，具名模板和独立片段仍按调用位置传参。 */
-    ...(scripts.diagnoseExpressions ? { async diagnoseExpressions(request: LanguageRequest, expressions: readonly TemplateExpression[]) {
-      const nodes = templateNodes(request.document.text);
-      const local = expressions.map((expression) => !ownerAt(request.document.text, nodes, expression.range.start));
-      const direct = expressions.filter((_, index) => local[index]);
-      const results = Array<readonly import('../../api').Diagnostic[] | undefined>(expressions.length);
-      const checked = direct.length ? await scripts.diagnoseExpressions!(request, direct) : [];
-      let cursor = 0, hasContext: boolean | undefined;
-      const inherited: TemplateExpression[] = [], positions: number[] = [];
-      for (const [index, expression] of expressions.entries()) {
-        if (request.cancellation.isCancellationRequested || request.checkpoint && !await request.checkpoint(request.cancellation)) return [];
-        const candidate = { ...request, offset: expression.range.start };
-        if (local[index]) {
-          results[index] = checked[cursor++];
-          if (results[index] !== undefined) continue;
-          hasContext ??= await scripts.hasContext?.(candidate) ?? false;
-          if (hasContext) continue;
-        }
-        inherited.push(expression);
-        positions.push(index);
-      }
-      if (inherited.length && !request.cancellation.isCancellationRequested) {
-        const project = new TemplateProject(reader, request, options(request.document.uri));
-        const prepared = await project.expressions(inherited);
-        if (prepared.length !== inherited.length || !project.current()) return [];
-        const checked = await scripts.diagnoseExpressions!(request, prepared);
-        if (!project.current()) return [];
-        positions.forEach((position, index) => { results[position] = checked[index]; });
-      }
-      return results;
-    } } : {}),
+    /** 名称诊断和组件参数按相同的模板调用关系分批解析。 */
+    ...(scripts.diagnoseExpressions ? { diagnoseExpressions: contextualBatch(scripts.diagnoseExpressions.bind(scripts)) } : {}),
+    ...(scripts.expressionTypes ? { expressionTypes: contextualBatch(scripts.expressionTypes.bind(scripts)) } : {}),
     /** 普通页面优先直接补全，具名模板和独立片段沿实际调用图传递作用域。 */
     async complete(request, expression) {
       if (request.cancellation.isCancellationRequested || !scripts.complete) return [];

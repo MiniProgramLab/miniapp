@@ -8,7 +8,7 @@ import type { RouteAccess, RouteManifest } from './routes';
 import type { ProjectFileResolver } from './files';
 export type { ComponentMember, ComponentLocation, ComponentProperty, ComponentEvent, ComponentScriptInfo, ComponentScriptResolver, ComponentInspection, ComponentResolver, ComponentUsages } from './components';
 export type { EventForwarding, StaticString, InstanceAccess, CallSignature, DatasetAccess, ScriptAdapter, ScriptModule, SemanticType, HandlerSignature, TextEdit, RenameTarget, Diagnostic, Reference, CodeAction, ExpressionInfo } from './semantic';
-import type { InstanceAccess, CallSignature, DatasetAccess, ScriptModule, HandlerSignature, TextEdit, RenameTarget, Diagnostic, Reference, CodeAction, ExpressionInfo } from './semantic';
+import type { InstanceAccess, CallSignature, DatasetAccess, ScriptModule, SemanticType, HandlerSignature, TextEdit, RenameTarget, Diagnostic, Reference, CodeAction, ExpressionInfo } from './semantic';
 
 /** 可被底座统一释放的资源，不依赖编辑器实现。 */
 export interface Disposable {
@@ -243,6 +243,8 @@ export interface ScriptDefinitionResolver {
   references?(request: LanguageRequest, targets: readonly Definition[], includeDeclaration: boolean): LanguageResult<readonly Reference[]>;
   /** 类型、未定义名称及快速修复共用一个静态查询，不执行模板或工程代码。 */
   analyze?(request: LanguageRequest, expression: TemplateExpression): LanguageResult<ExpressionInfo | undefined>;
+  /** 依次返回参数类型，null 表示表达式已有诊断，undefined 表示缺少上下文。 */
+  expressionTypes?(request: LanguageRequest, expressions: readonly TemplateExpression[]): LanguageResult<readonly (SemanticType | null | undefined)[]>;
   /** 同一快照的表达式按序检查，空数组表示已检查，未识别的上下文返回 undefined。 */
   diagnoseExpressions?(request: LanguageRequest, expressions: readonly TemplateExpression[]): LanguageResult<readonly (readonly Diagnostic[] | undefined)[]>;
   /** 为当前页面的静态配置注册选中的组件，保留原配置的注释和格式。 */

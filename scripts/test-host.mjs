@@ -19,6 +19,7 @@ try {
   delete environment.ELECTRON_RUN_AS_NODE;
   const completion = path.join(directory, 'host-complete');
   environment.MINIAPP_HOST_COMPLETION = completion;
+  environment.MINIAPP_HOST_PROFILE = path.join(directory, 'profile');
   const child = spawn(executable, [
     `--user-data-dir=${path.join(directory, 'profile')}`,
     `--extensions-dir=${path.join(directory, 'extensions')}`,

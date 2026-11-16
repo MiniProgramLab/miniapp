@@ -21,6 +21,8 @@ export interface Value {
 
 /** 每次语义求值的节点预算。 */
 const maxResolutionSteps = 12000;
+/** 仅保存纯静态字面量的声明表，不缓存类型或工厂参数绑定。 */
+const literalMembers = new WeakMap<ts.ObjectLiteralExpression, ReadonlyMap<string, ts.ObjectLiteralElementLike> | null>();
 
 /** 基于 TypeScript 符号表解析别名、展开、枚举及对象成员。 */
 export class Values {
@@ -423,14 +425,28 @@ export class Values {
     for (const resolved of this.resolve(value, seen)) {
       if (seen.has(resolved.node)) continue;
       if (resolved.members) {
-        for (const [name, items] of resolved.members) if (!names || names.has(name)) result.set(name, [...(result.get(name) ?? []), ...items]);
+        const selected = names?.size === 1 ? [...names].flatMap((name): [string, Value[]][] => { const items = resolved.members!.get(name); return items ? [[name, items]] : []; }) : resolved.members;
+        for (const [name, items] of selected) if (!names || names.has(name)) result.set(name, [...(result.get(name) ?? []), ...items]);
         continue;
       }
       if (resolved.template || resolved.items) continue;
       const visited = new Set(seen).add(resolved.node);
       const own = new Map<string, Value[]>();
+      let literal: ReadonlyMap<string, ts.ObjectLiteralElementLike> | null | undefined;
       if (!resolved.runtimeType && ts.isObjectLiteralExpression(resolved.node)) {
-        for (const property of resolved.node.properties) {
+        literal = literalMembers.get(resolved.node);
+        if (literal === undefined) {
+          const members = new Map<string, ts.ObjectLiteralElementLike>();
+          literal = members;
+          for (const property of resolved.node.properties) {
+            const name = this.name(property.name);
+            if (ts.isSpreadAssignment(property) || name === undefined) { literal = null; break; }
+            members.set(name, property);
+          }
+          literalMembers.set(resolved.node, literal);
+        }
+        const properties = literal && names?.size === 1 ? [...names].flatMap((name) => literal!.get(name) ?? []) : resolved.node.properties;
+        for (const property of properties) {
           if (ts.isSpreadAssignment(property)) {
             for (const [name, values] of this.fields({ ...resolved, node: property.expression }, visited, names, details)) own.set(name, values);
           } else {
@@ -464,14 +480,15 @@ export class Values {
         }
       }
       // 无展开、计算键或显式类型的对象字段已完整，不推导整页对象的无关类型。
-      const literalFields = !resolved.runtimeType && !resolved.type && ts.isObjectLiteralExpression(resolved.node)
-        && resolved.node.properties.every((property) => !ts.isSpreadAssignment(property) && this.name(property.name) !== undefined);
+      const literalFields = !resolved.runtimeType && !resolved.type && !!literal;
       if (!ts.isSourceFile(resolved.node) && !literalFields) {
         const classSymbol = (ts.isClassDeclaration(resolved.node) || ts.isClassExpression(resolved.node)) && resolved.node.name ? this.checker.getSymbolAtLocation(resolved.node.name) : undefined;
         const type = resolved.runtimeType ?? resolved.type ?? (classSymbol ? this.checker.getTypeOfSymbolAtLocation(classSymbol, resolved.node) : this.checker.getTypeAtLocation(resolved.node));
         const inferred = new Map<string, Value[]>();
         for (const part of type.isUnion() ? type.types : [type]) {
-          for (const member of this.checker.getPropertiesOfType(part)) {
+          // 联合类型逐分支查找，名称表与声明类型继续由 TypeScript 管理。
+          const members = names?.size === 1 ? [...names].flatMap((name) => this.checker.getPropertyOfType(part, name) ?? []) : this.checker.getPropertiesOfType(part);
+          for (const member of members) {
             if (names && !names.has(member.name)) continue;
             const declared = !!(resolved.runtimeType || resolved.type);
             if (!own.has(member.name) || declared) {

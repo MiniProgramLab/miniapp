@@ -1,18 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import type { LanguageRequest, WorkspaceReader } from '../src/api';
 import { createWorkspaceRevisions } from '../src/core/workspace-revisions';
 import { createDependencyTracking } from '../src/adapters/vscode/dependency-tracking';
 import { createComputeServices } from '../src/compute-services';
 import { createScriptResolver, createComponentScriptResolver, createDataPathPlugin, createWxsPlugin } from '../src/languages/typescript';
 import { createProjectFileResolver } from '../src/resolution';
+import { createRenameFeatures } from '../src/languages/wxml/rename';
+import { createComponentResolver } from '../src/languages/wxml/components';
+import { templateExpressions } from '../src/languages/wxml/expression';
 import { createTemplateResolver, componentContexts } from '../src/languages/wxml/template-project';
 import { templateDiagnostics } from '../src/languages/wxml/checks';
 import { createCssModule } from '../src/languages/css';
+import type { ComputeHost } from '../src/adapters/worker/transport';
+import type { ComputeRequest } from '../src/compute-protocol';
 
 /** 使用真实构建线程和虚拟文件系统，核对线程边界与原始语义。 */
-function fixture(input: Record<string, string>, events = false) {
+function fixture(input: Record<string, string>, events = false, settings?: Pick<ComputeHost, 'settings' | 'settingsRevision'>) {
   const root = 'memfs:///worker/';
   const documents = new Map(Object.entries(input).map(([uri, text]) => [root + uri, text]));
   const revisions = createWorkspaceRevisions(), tracking = createDependencyTracking(revisions.revision), errors: unknown[] = [];
@@ -34,7 +40,7 @@ function fixture(input: Record<string, string>, events = false) {
     findFiles: async (_uri, pattern, limit, scope) => [...documents.keys()].filter((uri) => uri.startsWith(scope?.root ?? root) && (pattern.includes('d.ts') ? uri.endsWith('.d.ts') : uri.endsWith('.wxml'))).slice(0, limit),
   };
   const reader: WorkspaceReader = { ...source, fileResolver: (uri, cancellation) => createProjectFileResolver(source, uri, cancellation) };
-  const compute = createComputeServices({ reader, filename: fileURLToPath(new URL('../dist/compute-worker.cjs', import.meta.url)), roots: () => [root], settings: () => ({ script: {}, component: {}, dataPath: {}, wxs: {}, navigation: {} }), logger: { info() {}, error: (...args) => errors.push(args) } });
+  const compute = createComputeServices({ reader, filename: fileURLToPath(new URL('../dist/compute-worker.cjs', import.meta.url)), roots: () => [root], settings: () => ({ script: {}, component: {}, dataPath: {}, wxs: {}, navigation: {} }), ...settings, logger: { info() {}, error: (...args) => errors.push(args) } });
   /** 光标使用真实 UTF-16 偏移，覆盖中文、换行和模板括号。 */
   const request = (name: string, offset: number, deferred = false): LanguageRequest => ({ document: { uri: root + name, languageId: name.endsWith('.wxml') ? 'wxml' : name.endsWith('.wxs') ? 'wxs' : 'typescript', text: documents.get(root + name)!, version }, offset, deferCompletionDetails: deferred, cancellation: { isCancellationRequested: false } });
   /** 内容事件通过修订端口通知线程，版本更新必须刷新返回坐标。 */
@@ -47,6 +53,68 @@ function fixture(input: Record<string, string>, events = false) {
   };
   return { root, reader, documents, compute, request, change, draft, errors };
 }
+
+test('设置修订复用快照，多资源槽替换和配置更新仍返回对应字段', async () => {
+  let revision = 0, data = 'one';
+  const counts = new Map<string, number>();
+  const files = Object.fromEntries(Array.from({ length: 7 }, (_, at) => [`page${at}.ts`, `Screen({one:{model:{first${at}:1}},two:{model:{second${at}:1}}});`]));
+  const graph = fixture(files, false, {
+    settingsRevision: () => String(revision),
+    settings: (uri) => { counts.set(uri, (counts.get(uri) ?? 0) + 1); return { script: { adapters: [{ name: 'Screen', kind: 'page', data }] } }; },
+  });
+  /** 相同表达式在多个页面间往返，确保槽位不改变资源归属。 */
+  const complete = async (at: number) => (await graph.compute.scripts.complete!(graph.request(`page${at}.wxml`, 8), { text: 'model.', range: { start: 2, end: 8 }, bindings: [] })).map((item) => item.label);
+  for (let at = 0; at < 7; at++) graph.documents.set(graph.root + `page${at}.wxml`, '{{model.}}');
+  try {
+    for (let at = 0; at < 7; at++) assert.deepEqual(await complete(at), [`first${at}`]);
+    assert.deepEqual(await complete(0), ['first0']);
+    assert.deepEqual(await complete(0), ['first0']);
+    assert.equal(counts.get(graph.root + 'page0.wxml'), 1);
+    data = 'two'; revision++;
+    assert.deepEqual(await complete(0), ['second0']);
+    assert.equal(counts.get(graph.root + 'page0.wxml'), 2);
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('建图过程中设置修订改变时重试，不发布新旧设置混合的结果', async () => {
+  let revision = 0, data = 'one', release!: () => void, entered!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const waiting = new Promise<void>((resolve) => { entered = resolve; });
+  const graph = fixture({ 'page.wxml': '{{model.}}', 'page.ts': 'Screen({one:{model:{first:1}},two:{model:{second:1}}});' }, false, {
+    settingsRevision: () => String(revision), settings: () => ({ script: { adapters: [{ name: 'Screen', kind: 'page', data }] } }),
+  });
+  const read = graph.reader.read;
+  graph.reader.read = async (uri) => { if (uri.endsWith('/page.ts')) { entered(); await gate; } return read(uri); };
+  try {
+    const query = graph.compute.scripts.complete!(graph.request('page.wxml', 8), { text: 'model.', range: { start: 2, end: 8 }, bindings: [] });
+    await waiting; data = 'two'; revision++; release();
+    assert.deepEqual((await query).map((item) => item.label), ['second']);
+    assert.deepEqual(graph.errors, []);
+  } finally { release(); graph.compute.dispose(); }
+});
+
+test('线程优先处理交互端口，已取消的各类请求全部结束且不读取文件', { timeout: 5000 }, async () => {
+  const worker = new Worker(fileURLToPath(new URL('../dist/compute-worker.cjs', import.meta.url)), { workerData: {} });
+  const cancelled = new SharedArrayBuffer(4); Atomics.store(new Int32Array(cancelled), 0, 1);
+  const methods = ['navigation.diagnostics.provide', 'script.rename', 'wxs.hover.provide', 'history.semantic', 'script.diagnoseExpressions'];
+  const requests: ComputeRequest[] = methods.map((method, at) => ({ kind: 'query', id: at + 1, method, args: [],
+    document: { uri: 'memfs:///queue/page.wxml', text: '{{value}}', version: 1, languageId: 'wxml' }, offset: 3,
+    settings: {}, roots: [], baseline: [], deferCompletionDetails: false, navigation: false, cancellation: cancelled }));
+  try {
+    const results = new Promise<number[]>((resolve, reject) => {
+      const ids: number[] = [];
+      worker.on('error', reject);
+      worker.on('message', (message) => {
+        if (message.kind !== 'result') { reject(new Error('已取消请求不应读取文件')); return; }
+        if (message.error) { reject(new Error(message.error)); return; }
+        ids.push(message.id); if (ids.length === requests.length) resolve(ids);
+      });
+    });
+    worker.postMessage(requests);
+    assert.deepEqual(await results, [3, 4, 2, 1, 5]);
+  } finally { await worker.terminate(); }
+});
 
 test('分批诊断与逐项结果和坐标一致，含模板传参、循环、事件与 WXS', async () => {
   const text = '<wxs module="kit">module.exports.get=function(x){return x}</wxs><template name="row">{{ok}} {{absent}}</template>'
@@ -333,5 +401,76 @@ test('并发文档槽替换、同版本正文变化和线程重启均保留各�
     await (graph.compute.transport as unknown as { worker: { terminate(): Promise<number> } }).worker.terminate();
     assert.deepEqual(await graph.compute.routeDocuments.accesses(first), expected[0]);
     assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('同次高亮共用分析，脚本中途变化时丢弃旧范围', async () => {
+  const text = '{{name}}<view wx:for="{{rows}}" wx:for-item="name">{{name}}</view>{{name}}';
+  const graph = fixture({ 'page.wxml': text, 'page.ts': "Page({data:{name:'甲',rows:[1]}});" }, true);
+  const scripts = createTemplateResolver(graph.reader, graph.compute.scripts);
+  const scopes = new Set<object | undefined>();
+  let change = false;
+  const highlights = createRenameFeatures(graph.reader, {
+    ...scripts, async symbols(request, expression) {
+      scopes.add(request.analysisScope);
+      const result = await scripts.symbols!(request, expression);
+      if (change) { change = false; graph.change('page.ts', 'Page({data:{rows:[1]}});'); }
+      return result;
+    },
+  }).highlights;
+  try {
+    const request = graph.request('page.wxml', 3);
+    const ranges = await highlights.provide(request);
+    assert.deepEqual(ranges.map((item) => item.start), [2, text.lastIndexOf('name')]);
+    assert.equal(scopes.size, 1);
+    assert.ok(!scopes.has(undefined));
+    change = true;
+    assert.deepEqual(await highlights.provide(request), []);
+    assert.equal(scopes.size, 2);
+    assert.deepEqual(await highlights.provide(graph.request('page.wxml', 3)), []);
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('组件参数分批保持类型错误、模板传参与源码顺序，支持逐项端口', async () => {
+  const text = '<template name="row"><my-card count="{{value}}"/></template>'
+    + '<template is="row" data="{{value:title}}"/>' + '<my-card count="{{title}}"/><my-card count="{{count}}"/>'.repeat(36)
+    + '<my-card count="{{missing}}"/>';
+  const graph = fixture({ 'page.wxml': text, 'page.ts': "Page({data:{title:'甲',count:1}});",
+    'page.json': '{"usingComponents":{"my-card":"./card"}}', 'card.ts': 'Component({properties:{count:Number}});' }, true);
+  const components = createComponentResolver(graph.reader, (reader) => createComponentScriptResolver(reader));
+  const groups: number[] = [];
+  const resolver = createTemplateResolver(graph.reader, { ...graph.compute.scripts, expressionTypes(request, expressions) {
+    groups.push(expressions.length);
+    return graph.compute.scripts.expressionTypes!(request, expressions);
+  } });
+  try {
+    const request = graph.request('page.wxml', 0);
+    const expected = await components.diagnostics!(request, { resolve: resolver.resolve, analyze: resolver.analyze!, signature: resolver.signature! });
+    const actual = await components.diagnostics!(request, resolver);
+    assert.equal(expected.filter((item) => item.code === 'property-type').length, 37);
+    assert.deepEqual(actual, expected);
+    assert.ok(groups.includes(32) && groups.every((count) => count <= 32));
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('同一草稿的页面上下文跨诊断批次复用，依赖变化时重新检查', async () => {
+  const graph = fixture({ 'page.wxml': '{{value}}', 'page.ts': 'Page({});' }, true);
+  let probes = 0;
+  const resolver = createTemplateResolver(graph.reader, {
+    resolve: () => [],
+    hasContext() { probes++; graph.reader.revision!(graph.root + 'page.ts'); return true; },
+    expressionTypes: (_request, expressions) => expressions.map(() => undefined),
+  });
+  try {
+    const request = { ...graph.request('page.wxml', 2), analysisScope: {} };
+    const expressions = templateExpressions(request.document.text);
+    await resolver.expressionTypes!(request, expressions);
+    await resolver.expressionTypes!(request, expressions);
+    assert.equal(probes, 1);
+    graph.change('page.ts', 'Component({});');
+    await resolver.expressionTypes!(request, expressions);
+    assert.equal(probes, 2);
   } finally { graph.compute.dispose(); }
 });

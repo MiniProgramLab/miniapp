@@ -1,5 +1,5 @@
 import { createComponentCache } from './component-cache';
-import type { ComponentInspection, CodeAction, Completion, ComponentLocation, ComponentProperty, ComponentResolver, ComponentScriptInfo, ComponentScriptResolver, ComponentUsages, Definition, Diagnostic, Hover, LanguageRequest, ProjectFileResolver, ScriptDefinitionResolver, TextRange, WorkspaceReader, WorkspaceText } from '../../api';
+import type { ComponentInspection, CodeAction, Completion, ComponentLocation, ComponentProperty, ComponentResolver, ComponentScriptInfo, ComponentScriptResolver, ComponentUsages, Definition, Diagnostic, Hover, LanguageRequest, ProjectFileResolver, ScriptDefinitionResolver, SemanticType, TemplateExpression, TextRange, WorkspaceReader, WorkspaceText } from '../../api';
 import { scanTags, tagAt } from './parser';
 import type { TagToken } from './parser';
 import { componentContexts } from './template-project';
@@ -8,6 +8,12 @@ import { accepts, eventAttribute, eventDescription } from './events';
 import { scriptExpression } from './wxs';
 import { nativeTags } from './catalog';
 import { readTemplateTree } from './template-tree';
+
+/** 已确认不兼容的组件参数保留原属性范围。 */
+function propertyDiagnostic(property: ComponentProperty, range: TextRange, type: SemanticType | null | undefined): Diagnostic | undefined {
+  if (!type || !property.valueType || accepts(type, property.valueType)) return undefined;
+  return { range, severity: 'warning', code: 'property-type', message: `组件参数 ${property.name} 需要 ${property.type}，实际表达式为 ${type.display}。` };
+}
 
 /** 静态组件路径的搜索设置，独立于编辑器配置格式。 */
 export interface ComponentOptions {
@@ -507,7 +513,17 @@ class ComponentProject {
   /** 自定义事件只校验显式参数类型和必需参数数量，any 及动态名称不误报。 */
   async diagnostics(scripts?: ScriptDefinitionResolver): Promise<readonly Diagnostic[]> {
     if (!scripts || this.request.cancellation.isCancellationRequested) return [];
-    const result: Diagnostic[] = [];
+    const result: (Diagnostic | undefined)[] = [];
+    const parameters: { expression: TemplateExpression; property: ComponentProperty; range: TextRange; index: number }[] = [];
+    const request = { ...this.request, analysisScope: this.request.analysisScope ?? {} };
+    /** 每批及时释放类型详情，保留诊断在源码中的顺序。 */
+    const flush = async (): Promise<boolean> => {
+      const types = await scripts.expressionTypes!(request, parameters.map((item) => item.expression));
+      if (request.cancellation.isCancellationRequested || types.length !== parameters.length) return false;
+      parameters.forEach(({ property, range, index }, at) => { result[index] = propertyDiagnostic(property, range, types[at]); });
+      parameters.length = 0;
+      return true;
+    };
     const closed = await this.closedRegistration();
     const checkpoint = this.request.checkpoint;
     for (const tag of scanTags(this.request.document.text)) {
@@ -516,7 +532,7 @@ class ComponentProject {
       if (closed && !nativeTags.has(tag.name) && !(await this.registration(tag.name)).length) result.push({ range: tag.nameRange, severity: 'warning', code: 'unregistered-component', message: `组件 ${tag.name} 未在当前页面或应用中注册。` });
       let component: ComponentInfo | undefined;
       const supplied = new Set(tag.attributes.map((attribute) => camel(attribute.name)));
-      if (scripts.analyze) {
+      if (scripts.analyze || scripts.expressionTypes) {
         component = await this.component(tag.name);
         for (const property of component?.properties ?? []) if (property.required && !supplied.has(property.name)) {
           result.push({ range: tag.nameRange, severity: 'warning', code: 'missing-property', message: `组件 ${tag.name} 缺少必填参数 ${property.name}。` });
@@ -524,13 +540,20 @@ class ComponentProject {
       }
       for (const attribute of tag.attributes) {
         const property = component?.properties.find((property) => property.name === camel(attribute.name));
-        if (property?.valueType && attribute.valueRange && scripts.analyze) {
+        if (property?.valueType && attribute.valueRange && (scripts.analyze || scripts.expressionTypes)) {
           const request = { ...this.request, offset: attribute.valueRange.start + 2 };
           const expression = scriptExpression(request);
           const text = this.request.document.text;
           if (expression && text.slice(expression.range.start - 2, expression.range.end + 2).trim() === text.slice(attribute.valueRange.start, attribute.valueRange.end).trim()) {
-            const actual = await scripts.analyze(request, expression);
-            if (actual && !actual.diagnostics.length && !accepts(actual.type, property.valueType)) result.push({ range: attribute.valueRange, severity: 'warning', code: 'property-type', message: `组件参数 ${property.name} 需要 ${property.type}，实际表达式为 ${actual.type.display}。` });
+            if (scripts.expressionTypes) {
+              // 预留源码顺序，后续按批次填回属性诊断。
+              parameters.push({ expression, property, range: attribute.valueRange, index: result.length });
+              result.push(undefined);
+              if (parameters.length === 32 && !await flush()) return [];
+            } else {
+              const actual = await scripts.analyze!(request, expression);
+              if (actual && !actual.diagnostics.length) result.push(propertyDiagnostic(property, attribute.valueRange, actual.type));
+            }
           }
         }
         const binding = eventAttribute(attribute.name);
@@ -553,7 +576,8 @@ class ComponentProject {
         }
       }
     }
-    return result;
+    if (parameters.length && !this.request.cancellation.isCancellationRequested && !await flush()) return [];
+    return this.request.cancellation.isCancellationRequested ? [] : result.filter((item): item is Diagnostic => item !== undefined);
   }
 }
 

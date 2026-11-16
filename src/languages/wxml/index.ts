@@ -4,7 +4,7 @@ export { navigatorAccesses } from './routes';
 import { provideClassDefinition } from './definition';
 import { provideClassCompletions } from './class-completion';
 import { provideFileDefinition, provideTemplateDefinition, templateFileDiagnostics } from './file-definition';
-import { scriptExpression, scriptModules } from './wxs';
+import { clearModuleCache, scriptExpression, scriptModules } from './wxs';
 import { clearStructureCache, provideSymbols, provideFolding, provideSelections } from './structure';
 import { componentRefactors, templateRefactors } from './refactor';
 import { provideCompletions, provideHover } from './service';
@@ -65,6 +65,7 @@ export function createWxmlPlugin(styles?: StyleClassResolver, scripts?: ScriptDe
     setup({ subscriptions }) {
       subscriptions.add({ dispose: clearTagCache });
       subscriptions.add({ dispose: clearExpressionCache });
+      subscriptions.add({ dispose: clearModuleCache });
       subscriptions.add({ dispose: clearTemplateNodeCache });
       subscriptions.add({ dispose: clearStructureCache });
       return {

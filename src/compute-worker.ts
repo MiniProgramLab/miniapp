@@ -9,6 +9,7 @@ import { createDependencyTracking } from './adapters/vscode/dependency-tracking'
 import { createWorkerFileCache } from './adapters/worker/file-cache';
 import type { WorkerFileSnapshot } from './adapters/worker/file-cache';
 import { createMessageBatch } from './adapters/worker/message-batch';
+import { createCompilerCache } from './adapters/worker/compiler-cache';
 import { createScriptResolver, createComponentScriptResolver, createDataPathPlugin, createScriptNavigationPlugin, createWxsPlugin, prepareScriptCompiler } from './languages/typescript';
 import { createProjectFileResolver, createFileNavigationPlugin, createRouteDocumentResolver } from './resolution';
 import { createHistoryServices } from './history-service';
@@ -18,6 +19,8 @@ interface Job { message: ComputeRequest; request: LanguageRequest; steps: Naviga
 /** 宿主修订与线程修订分别保存，线程内不猜测宿主版本号。 */
 interface Version { local: string; host: string }
 const port = parentPort!;
+/** 先启用字节码缓存，再按需加载编译器；不在主宿主启用。 */
+const flushCompilerCache = createCompilerCache(workerData.cacheDirectory);
 const send = createMessageBatch<ComputeRead>((messages) => port.postMessage(messages.length === 1 ? messages[0] : messages));
 const contexts = new AsyncLocalStorage<Job>();
 const revisions = createWorkspaceRevisions(), tracking = createDependencyTracking(revisions.revision);
@@ -29,6 +32,33 @@ const callbackGroups = new Map<number, number>();
 const scopes = new Map<number, object>();
 /** 同步取出本次快照，使在途请求不受后续槽位替换影响。 */
 const documents: ComputeRequest['document'][] = [];
+/** 资源设置在接收时恢复成快照，在途任务不受槽位替换影响。 */
+const settingsSlots: ComputeRequest['settings'][] = [];
+/** 三个有界优先队列保留全部有效请求，已取消任务由原查询路径返回。 */
+const queues: ComputeRequest[][] = [[], [], []];
+let draining: ReturnType<typeof setImmediate> | undefined;
+
+/** 每个调度边界只启动一项任务，文件响应仍即时处理，避免后台查询阻塞交互。 */
+function drainQueries(): void {
+  draining = undefined;
+  const message = queues[0]!.shift() ?? queues[1]!.shift() ?? queues[2]!.shift();
+  if (message) void query(message);
+  if (queues.some((queue) => queue.length)) draining = setImmediate(drainQueries);
+}
+
+/** 相同消息端口先恢复快照再入队，后续槽位替换不会改变旧请求。 */
+function scheduleQuery(message: ComputeRequest): void {
+  const method = message.method.replace(/\.provide$/, '');
+  const priority = /\.(?:diagnostics|diagnoseExpressions|expressionTypes|wxsDiagnostics|instanceQueries)$/.test(method) || method === 'history.hints' ? 2
+    : ['path', 'callback', 'history.semantic'].includes(method) || /\.(?:complete|completion|hover|resolve|signature|signatureHelp|callSignature|definition)$/.test(method) ? 0 : 1;
+  queues[priority]!.push(message);
+  // 超过队列容量时立即启动一项，不丢弃显式导航、编辑或工作区检查。
+  if (queues.reduce((sum, queue) => sum + queue.length, 0) > 128) {
+    const next = queues[0]!.shift() ?? queues[1]!.shift() ?? queues[2]!.shift();
+    if (next) void query(next);
+  }
+  draining ??= setImmediate(drainQueries);
+}
 let serial = 0, callbackSerial = 0, callbackWeight = 0, epoch = 0;
 
 /** 同一本地修订只能对应一个宿主版本，无事件宿主也不能混用并发快照。 */
@@ -193,19 +223,23 @@ async function query(message: ComputeRequest): Promise<void> {
       reply.dependencies = dependencies; reply.unobserved = unobserved; reply.steps = current.steps; reply.stale = stale;
     });
   } catch (error) { reply.error = error instanceof Error ? error.stack ?? error.message : String(error); }
+  flushCompilerCache();
   port.postMessage(reply);
 }
 
 /** 文件变化在同一消息端口顺序处理，旧图按既有修订规则失效。 */
 function receive(message: ComputeWireRequest | ComputePrepare | ComputeChange | ComputeReadReply): void {
   if (message.kind === 'prepare') {
-    void prepareScriptCompiler().then(() => port.postMessage({ kind: 'ready' }), (error) => port.postMessage({ kind: 'ready', error: String(error) })); return;
+    void prepareScriptCompiler().then(() => { flushCompilerCache(); port.postMessage({ kind: 'ready' }); }, (error) => port.postMessage({ kind: 'ready', error: String(error) })); return;
   }
   if (message.kind === 'query') {
     const document = typeof message.document === 'number' ? documents[message.document] : message.document;
     if (!document) throw new Error('语义线程文档槽未初始化。');
     if (message.slot !== undefined) documents[message.slot] = document;
-    void query({ ...message, document }); return;
+    const settings = typeof message.settings === 'number' ? settingsSlots[message.settings] : message.settings;
+    if (!settings) throw new Error('语义线程设置槽未初始化。');
+    if (message.settingsSlot !== undefined) settingsSlots[message.settingsSlot] = settings;
+    scheduleQuery({ ...message, document, settings }); return;
   }
   if (message.kind === 'change') {
     epoch++; scopes.clear();

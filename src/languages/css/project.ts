@@ -1,6 +1,7 @@
 import type { Definition, LanguageRequest, ProjectFileResolver, TextRange, WorkspaceReader, WorkspaceText } from '../../api';
 import { parseStylesheet, symbolName } from './parser';
 import { declarationOf } from './preview';
+import { styleSymbols, styleDeclarationSymbol } from './symbol-index';
 import { baseName, dialectOf, isLocalReference, joinUri, parentUri } from './uri';
 import type { CssOptions, Dialect, ImportEdge, StyleIndex, StyleLookupContext, StyleSymbol, SymbolReference } from './types';
 
@@ -319,7 +320,7 @@ export class StyleProject {
     const key = `${index.uri}:${reference.kind}:${reference.name}:${publicOnly}`;
     if (seen.has(key) || seen.size >= this.maxFiles || this.cancelled || publicOnly && /^[_-]/.test(reference.name)) return [];
     seen.add(key);
-    const local = index.symbols.filter((symbol) => symbol.scope.start === 0 && symbol.name === reference.name && symbol.kind === reference.kind);
+    const local = styleSymbols(index, reference.kind, reference.name).filter((symbol) => symbol.scope.start === 0);
     const imported = index.imports.filter((edge) => edge.scope.start === 0 && edge.kind === 'import');
     const declarations = [...local.map((symbol) => ({ offset: symbol.range.start, symbol })), ...imported.map((edge) => ({ offset: edge.range.start, edge }))].sort((left, right) => right.offset - left.offset);
     for (const declaration of declarations) {
@@ -349,7 +350,7 @@ export class StyleProject {
   async resolveSymbol(index: StyleIndex, reference: SymbolReference, offset = this.request.offset, globalOffset = offset): Promise<readonly Definition[]> {
     if (reference.kind === 'class' || reference.kind === 'custom-property') return this.collect([index], reference);
     const visible = (scope: TextRange): boolean => scope.start <= offset && offset <= scope.end;
-    const local = reference.namespace ? [] : index.symbols.filter((symbol) => symbol.name === reference.name && symbol.kind === reference.kind && visible(symbol.scope) && (index.dialect === 'less' || symbol.range.start <= (symbol.scope.start === 0 ? globalOffset : offset)));
+    const local = reference.namespace ? [] : styleSymbols(index, reference.kind, reference.name).filter((symbol) => visible(symbol.scope) && (index.dialect === 'less' || symbol.range.start <= (symbol.scope.start === 0 ? globalOffset : offset)));
     const edges = index.imports.filter((edge) => edge.kind !== 'forward' && visible(edge.scope) && (index.dialect === 'less' || edge.range.start <= (edge.scope.start === 0 ? globalOffset : offset)) && (edge.kind === 'use' ? edge.namespace === (reference.namespace ?? '*') : !reference.namespace));
     const entries = [...local.map((symbol) => ({ scope: symbol.scope, offset: symbol.range.start, symbol })), ...edges.map((edge) => ({ scope: edge.scope, offset: edge.range.start, edge }))]
       .sort((left, right) => right.scope.start - left.scope.start || right.offset - left.offset);
@@ -373,13 +374,13 @@ export class StyleProject {
     const seen = new Set(ancestors).add(index.uri);
     const local = await this.resolveSymbol(index, reference, offset, context.globalOffset ?? offset);
     if (context.environment) {
-      if (local.some((definition) => definition.uri === index.uri && index.symbols.some((symbol) => symbol.range.start === definition.range.start && symbol.scope.start > 0))) return local;
+      if (local.some((definition) => definition.uri === index.uri && (styleDeclarationSymbol(index, definition.range.start, definition.range.end)?.scope.start ?? 0) > 0)) return local;
       const globals = await this.resolveSymbol(context.environment.index, reference, 0, context.environment.offset);
       if (globals.length) return globals;
     }
     if (local.length || reference.kind !== 'variable' || reference.namespace) return local;
-    const deferred = context.deferred || index.symbols.some((symbol) => {
-      if (!['mixin', 'function'].includes(symbol.kind) || symbol.range.start >= offset) return false;
+    const deferred = context.deferred || [...styleSymbols(index, 'mixin'), ...styleSymbols(index, 'function')].some((symbol) => {
+      if (symbol.range.start >= offset) return false;
       const body = declarationOf(index, symbol).body;
       return body !== undefined && body.start <= offset && offset <= body.end;
     });

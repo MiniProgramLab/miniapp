@@ -1,20 +1,22 @@
 import type { ComponentScriptResolver, LanguageFeatures, LanguagePlugin, LanguageRequest, ScriptDefinitionResolver, WorkspaceReader } from '../../api';
 import type { ScriptOptions } from './project';
 
-/** 可见模板打开后仅准备固定编译器，工程图仍由首次查询按需构建。 */
-export async function prepareScriptCompiler(): Promise<void> { await import('typescript'); }
+/** 可见语义文档只准备编译器与核心模块，工程图仍按实际查询建立。 */
+export async function prepareScriptCompiler(): Promise<void> { await Promise.all([import('typescript'), import('./script-resolver')]); }
 
 /** 注册时仅建立轻量端口，首次有效脚本查询才加载编译器与语义模块。 */
 export function createScriptResolver(reader: WorkspaceReader, options: (uri: string) => ScriptOptions = () => ({})): ScriptDefinitionResolver {
   /** 编译器按需加载，完整 Program 通过宿主修订标识进行有界复用。 */
   let service: ScriptDefinitionResolver | undefined;
+  /** 并发初始化只建立一个服务，失败后允许下一次请求重试。 */
+  let pending: Promise<ScriptDefinitionResolver> | undefined;
   /** 导航与注释悬浮共用延迟初始化，加载前后核对取消信号。 */
   async function load(request: LanguageRequest): Promise<ScriptDefinitionResolver | undefined> {
     if (request.cancellation.isCancellationRequested) return undefined;
     if (!service) {
-      const module = await import('./script-resolver');
+      pending ??= import('./script-resolver').then((module) => service ??= module.createScriptResolver(reader, options)).catch((error) => { pending = undefined; throw error; });
+      await pending;
       if (request.cancellation.isCancellationRequested) return undefined;
-      service ??= module.createScriptResolver(reader, options);
     }
     return service;
   }
@@ -63,6 +65,10 @@ export function createScriptResolver(reader: WorkspaceReader, options: (uri: str
     async references(request, targets, includeDeclaration) { return await (await load(request))?.references?.(request, targets, includeDeclaration) ?? []; },
     /** 表达式检查复用页面上下文，不提前加载编译器。 */
     async analyze(request, expression) { return (await load(request))?.analyze?.(request, expression); },
+    /** 组件动态参数按批次加载脚本解析器。 */
+    async expressionTypes(request, expressions) {
+      return await (await load(request))?.expressionTypes?.(request, expressions) ?? [];
+    },
     /** 批量检查只传回诊断，类型详情和修复由单点查询按需生成。 */
     async diagnoseExpressions(request, expressions) {
       return await (await load(request))?.diagnoseExpressions?.(request, expressions) ?? [];

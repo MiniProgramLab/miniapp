@@ -164,6 +164,17 @@ export function* scanTags(text: string): Generator<TagToken> {
 /** 光标位于标签名称或属性时返回词法结果，未闭合标签支持末尾补全。 */
 export function tagAt(text: string, offset: number): TagToken | undefined {
   if (offset < 0 || offset > text.length) return undefined;
+  const tags = tagCache.peek(snapshotOf(text))?.tags;
+  if (tags) {
+    // 完整快照中的标签按起点有序，连续光标查询无需从文件头枚举。
+    let low = 0, high = tags.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (tags[middle]!.start <= offset) low = middle + 1; else high = middle;
+    }
+    const tag = tags[low - 1];
+    return tag && offset >= tag.nameRange.start && (tag.closed ? offset < tag.end : offset <= tag.end) ? tag : undefined;
+  }
   for (const tag of scanTags(text)) {
     if (tag.start > offset) break;
     if (offset >= tag.nameRange.start && (tag.closed ? offset < tag.end : offset <= tag.end)) return tag;

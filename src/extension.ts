@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { compilerCacheDirectory } from './adapters/worker/compiler-cache';
 import type { LanguageFeatures, Logger, MiniAppApi, ScriptAdapter, WorkspaceReader } from './api';
 import { createComputeServices } from './compute-services';
 import { createLanguageHost } from './adapters/vscode/language-host';
@@ -27,9 +28,16 @@ export function activate(context: vscode.ExtensionContext): MiniAppApi {
     const runtime = cleanupRuntime = new PluginRuntime(host, logger);
     context.subscriptions.push(registerNavigationExplanation(host, output));
     context.subscriptions.push(registerWorkspaceCheck(host, workspace, output));
+    /** 配置事件更新统一修订，普通源码编辑不使资源设置缓存失效。 */
+    let settingsVersion = 0;
+    context.subscriptions.push(workspace.onDidChange!((_uri, kind) => { if (kind === 'configuration') settingsVersion++; }));
+    /** 本地用户存储可使用 vscode-userdata URI，不能仅接受 file 协议。 */
+    const cacheDirectory = compilerCacheDirectory(vscode.Uri.joinPath(context.globalStorageUri, 'bytecode'));
     const compute = createComputeServices({ reader: { ...workspace, fileResolver: (uri, cancellation) => createProjectFileResolver(workspace, uri, cancellation) }, logger,
       filename: vscode.Uri.joinPath(context.extensionUri, 'dist', 'compute-worker.cjs').fsPath,
+      ...(cacheDirectory ? { cacheDirectory } : {}),
       roots: () => vscode.workspace.workspaceFolders?.map((folder) => folder.uri.toString()) ?? [],
+      settingsRevision: () => String(settingsVersion),
       settings: (uri) => {
         const settings = vscode.workspace.getConfiguration('miniprogramlab.miniapp.wxml', vscode.Uri.parse(uri));
         const base = { maxFiles: settings.get<number>('maxScriptFiles', 400), maxDepth: settings.get<number>('maxScriptDepth', 12), adapters: settings.get<ScriptAdapter[]>('adapters', []) };
@@ -41,8 +49,8 @@ export function activate(context: vscode.ExtensionContext): MiniAppApi {
     });
     context.subscriptions.push(compute);
     context.subscriptions.push(registerHistoryHints({ hints: compute.historyHints, semantic: compute.historySemantic }, logger));
-    /** 只为可见 WXML/WXS 准备编译器，不在激活阶段扫描工作区。 */
-    const prepare = (): void => { if (vscode.window.visibleTextEditors.some((editor) => ['wxml', 'wxs'].includes(editor.document.languageId))) compute.prepare(); };
+    /** 可见模板或历史脚本准备核心语义，不扫描工作区。 */
+    const prepare = (): void => { if (vscode.window.visibleTextEditors.some((editor) => (['wxml', 'wxs'].includes(editor.document.languageId) || editor.document.uri.scheme === 'git' && ['typescript', 'typescriptreact', 'javascript', 'javascriptreact', 'vue'].includes(editor.document.languageId)))) compute.prepare(); };
     const preparation = setImmediate(prepare);
     preparation.unref();
     context.subscriptions.push(vscode.window.onDidChangeVisibleTextEditors(prepare), { dispose: () => clearImmediate(preparation) });

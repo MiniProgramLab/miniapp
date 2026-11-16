@@ -3,7 +3,7 @@ import test from 'node:test';
 import type { Disposable, LanguageRequest } from '../src/api';
 import { provideCompletions } from '../src/languages/wxml/service';
 import { provideAutoClosingTag, provideLinkedTags } from '../src/languages/wxml/tag-editing';
-import { clearTagCache, readTag, scanTags, sharedReadTag } from '../src/languages/wxml/parser';
+import { clearTagCache, readTag, scanTags, sharedReadTag, tagAt } from '../src/languages/wxml/parser';
 import { clearTemplateNodeCache, templateLinks, templateNodes } from '../src/languages/wxml/template-document';
 import { clearStructureCache, structure } from '../src/languages/wxml/structure';
 import { clearExpressionCache, templateExpressions } from '../src/languages/wxml/expression';
@@ -15,6 +15,33 @@ function request(source: string): LanguageRequest {
   assert.ok(offset >= 0);
   return { document: { uri: 'untitled:tags.wxml', languageId: 'wxml', text: source.replace('|', ''), version: 1 }, offset, cancellation: { isCancellationRequested: false } };
 }
+
+test('缓存标签定位与轻量扫描在全部偏移上保持一致，草稿与超限文档不复用旧位置', () => {
+  const inputs = [
+    '<view a="{{a > b ? \'<x>\' : \'}}\'}}"><image/><text>正文😀</text></view>',
+    '<!--<ignored/>--><![CDATA[<hidden/>]]><?xml a?><wxs>const x="<fake/>";</wxs><view/>',
+    '<view><broken attr="value <text></view><', '<view a={{x}}/><custom-tag\r\n title="内容">',
+    '', '<', '</', '<view title=',
+  ];
+  for (const text of inputs) {
+    clearTagCache();
+    const tags = [...scanTags(text)];
+    for (let offset = -1; offset <= text.length + 1; offset++) {
+      const expected = tags.find((tag) => offset >= tag.nameRange.start && (tag.closed ? offset < tag.end : offset <= tag.end));
+      assert.deepEqual(tagAt(text, offset), expected, `${offset}: ${text}`);
+    }
+    clearTagCache();
+    const offset = Math.max(0, text.length - 2), cold = tagAt(text, offset);
+    [...scanTags(text)];
+    assert.deepEqual(tagAt(text, offset), cold);
+  }
+  const first = '<view title="old"/>', changed = '\n<view title="new"/>';
+  [...scanTags(first)]; [...scanTags(changed)];
+  assert.equal(tagAt(changed, changed.indexOf('title'))?.start, 1);
+  const large = '<view/>'.repeat(36_000) + '<text title="end"/>';
+  [...scanTags(large)];
+  assert.equal(tagAt(large, large.length - 5)?.name, 'text');
+});
 
 test('接受新标签补全时生成完整标签对，已有属性或闭合符只补名称', () => {
   assert.equal(provideCompletions(request('<vi|')).find((item) => item.label === 'view')?.insertText, 'view>$0</view>');

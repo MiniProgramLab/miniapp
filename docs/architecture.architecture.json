@@ -5,7 +5,7 @@
     "title": "miniapp 插件分层架构",
     "subtitle": "miniprogramlab.miniapp · 箭头表示源码依赖方向 · 实线：运行时 · 虚线：仅类型",
     "viewBox": [
-      1736,
+      1760,
       2016
     ]
   },
@@ -15,7 +15,7 @@
       "type": "cloud",
       "label": "组合入口",
       "pos": [
-        294,
+        306,
         116
       ],
       "size": [
@@ -30,7 +30,7 @@
       "type": "frontend",
       "label": "adapters/typescript",
       "pos": [
-        294,
+        306,
         326
       ],
       "size": [
@@ -45,7 +45,7 @@
       "type": "frontend",
       "label": "VS Code / Cursor 适配器",
       "pos": [
-        688.6666666666667,
+        700.6666666666667,
         326
       ],
       "size": [
@@ -60,14 +60,14 @@
       "type": "frontend",
       "label": "adapters/worker",
       "pos": [
-        1083.3333333333335,
+        1095.3333333333335,
         326
       ],
       "size": [
         358.6666666666667,
         100
       ],
-      "sublabel": "6 个公开导出",
+      "sublabel": "8 个公开导出",
       "tag": "src/adapters/worker"
     },
     {
@@ -75,7 +75,7 @@
       "type": "cloud",
       "label": "公共 API 与能力契约",
       "pos": [
-        294,
+        306,
         536
       ],
       "size": [
@@ -90,7 +90,7 @@
       "type": "cloud",
       "label": "插件底座",
       "pos": [
-        886,
+        898,
         536
       ],
       "size": [
@@ -105,7 +105,7 @@
       "type": "backend",
       "label": "CSS / WXSS / SCSS / Less",
       "pos": [
-        294,
+        306,
         746
       ],
       "size": [
@@ -120,7 +120,7 @@
       "type": "backend",
       "label": "TypeScript / JavaScript",
       "pos": [
-        688.6666666666667,
+        700.6666666666667,
         746
       ],
       "size": [
@@ -135,7 +135,7 @@
       "type": "backend",
       "label": "WXML",
       "pos": [
-        1083.3333333333335,
+        1095.3333333333335,
         746
       ],
       "size": [
@@ -150,7 +150,7 @@
       "type": "backend",
       "label": "compute-protocol",
       "pos": [
-        294,
+        306,
         956
       ],
       "size": [
@@ -165,7 +165,7 @@
       "type": "backend",
       "label": "compute-services",
       "pos": [
-        590,
+        602,
         956
       ],
       "size": [
@@ -180,7 +180,7 @@
       "type": "backend",
       "label": "compute-worker",
       "pos": [
-        886,
+        898,
         956
       ],
       "size": [
@@ -195,7 +195,7 @@
       "type": "backend",
       "label": "history-service",
       "pos": [
-        1182,
+        1194,
         956
       ],
       "size": [
@@ -210,7 +210,7 @@
       "type": "backend",
       "label": "智能文件解析",
       "pos": [
-        738,
+        750,
         1166
       ],
       "size": [
@@ -225,7 +225,7 @@
       "type": "external",
       "label": "node:async_hooks",
       "pos": [
-        294,
+        306,
         1376
       ],
       "size": [
@@ -240,7 +240,7 @@
       "type": "external",
       "label": "node:child_process",
       "pos": [
-        688.6666666666667,
+        700.6666666666667,
         1376
       ],
       "size": [
@@ -255,7 +255,7 @@
       "type": "external",
       "label": "node:fs",
       "pos": [
-        1083.3333333333335,
+        1095.3333333333335,
         1376
       ],
       "size": [
@@ -268,9 +268,24 @@
     {
       "id": "module17",
       "type": "external",
+      "label": "node:module",
+      "pos": [
+        306,
+        1586
+      ],
+      "size": [
+        358.6666666666667,
+        100
+      ],
+      "sublabel": "外部运行时 / 类型依赖",
+      "tag": "node:module"
+    },
+    {
+      "id": "module18",
+      "type": "external",
       "label": "node:path",
       "pos": [
-        294,
+        700.6666666666667,
         1586
       ],
       "size": [
@@ -281,11 +296,11 @@
       "tag": "node:path"
     },
     {
-      "id": "module18",
+      "id": "module19",
       "type": "external",
       "label": "node:worker_threads",
       "pos": [
-        688.6666666666667,
+        1095.3333333333335,
         1586
       ],
       "size": [
@@ -296,12 +311,12 @@
       "tag": "node:worker_threads"
     },
     {
-      "id": "module19",
+      "id": "module20",
       "type": "external",
       "label": "typescript",
       "pos": [
-        1083.3333333333335,
-        1586
+        503.3333333333333,
+        1796
       ],
       "size": [
         358.6666666666667,
@@ -311,11 +326,11 @@
       "tag": "typescript"
     },
     {
-      "id": "module20",
+      "id": "module21",
       "type": "external",
       "label": "vscode",
       "pos": [
-        688.6666666666666,
+        898,
         1796
       ],
       "size": [
@@ -386,7 +401,8 @@
         "module17",
         "module18",
         "module19",
-        "module20"
+        "module20",
+        "module21"
       ],
       "pad": 30
     }
@@ -394,26 +410,26 @@
   "connections": [
     {
       "from": "module1",
-      "to": "module19",
+      "to": "module20",
       "variant": "dashed",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          473.33333333333337,
+          485.33333333333337,
           461
         ],
         [
-          1706,
+          1730,
           461
         ],
         [
-          1706,
-          1551
+          1730,
+          1761
         ],
         [
-          1262.6666666666667,
-          1551
+          682.6666666666666,
+          1761
         ]
       ]
     },
@@ -425,11 +441,11 @@
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           481
         ],
         [
-          572,
+          584,
           481
         ]
       ]
@@ -442,11 +458,11 @@
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           481
         ],
         [
-          1164,
+          1176,
           481
         ]
       ]
@@ -459,19 +475,19 @@
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           476
         ],
         [
-          1694,
+          1718,
           476
         ],
         [
-          1694,
+          1718,
           1326
         ],
         [
-          473.33333333333337,
+          485.33333333333337,
           1326
         ]
       ]
@@ -484,19 +500,19 @@
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           481
         ],
         [
-          1690,
+          1714,
           481
         ],
         [
-          1690,
+          1714,
           1321
         ],
         [
-          868.0000000000001,
+          880.0000000000001,
           1321
         ]
       ]
@@ -509,69 +525,69 @@
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           486
         ],
         [
-          1686,
+          1710,
           486
         ],
         [
-          1686,
+          1710,
           1316
         ],
         [
-          1262.6666666666667,
+          1274.6666666666667,
           1316
         ]
       ]
     },
     {
       "from": "module2",
-      "to": "module17",
+      "to": "module18",
       "variant": "default",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           491
         ],
         [
-          1682,
+          1706,
           491
         ],
         [
-          1682,
+          1706,
           1521
         ],
         [
-          473.33333333333337,
+          880.0000000000001,
           1521
         ]
       ]
     },
     {
       "from": "module2",
-      "to": "module20",
+      "to": "module21",
       "variant": "default",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           496
         ],
         [
-          1678,
+          1702,
           496
         ],
         [
-          1678,
+          1702,
           1726
         ],
         [
-          868,
+          1077.3333333333333,
           1726
         ]
       ]
@@ -584,19 +600,19 @@
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
+          880.0000000000001,
           461
         ],
         [
-          1674,
+          1698,
           461
         ],
         [
-          1674,
+          1698,
           1131
         ],
         [
-          868,
+          880,
           1131
         ]
       ]
@@ -609,11 +625,11 @@
       "toSide": "top",
       "via": [
         [
-          1262.6666666666667,
+          1274.6666666666667,
           481
         ],
         [
-          572,
+          584,
           481
         ]
       ]
@@ -626,20 +642,45 @@
       "toSide": "top",
       "via": [
         [
-          1262.6666666666667,
+          1274.6666666666667,
           471
         ],
         [
-          1666,
+          1690,
           471
         ],
         [
-          1666,
+          1690,
           911
         ],
         [
-          424,
+          436,
           911
+        ]
+      ]
+    },
+    {
+      "from": "module3",
+      "to": "module17",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [
+        [
+          1274.6666666666667,
+          476
+        ],
+        [
+          1686,
+          476
+        ],
+        [
+          1686,
+          1536
+        ],
+        [
+          485.33333333333337,
+          1536
         ]
       ]
     },
@@ -651,20 +692,45 @@
       "toSide": "top",
       "via": [
         [
-          1262.6666666666667,
-          476
+          1274.6666666666667,
+          481
         ],
         [
-          1662,
-          476
+          1682,
+          481
         ],
         [
-          1662,
-          1536
+          1682,
+          1531
         ],
         [
-          868.0000000000001,
-          1536
+          880.0000000000001,
+          1531
+        ]
+      ]
+    },
+    {
+      "from": "module3",
+      "to": "module19",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [
+        [
+          1274.6666666666667,
+          486
+        ],
+        [
+          1678,
+          486
+        ],
+        [
+          1678,
+          1526
+        ],
+        [
+          1274.6666666666667,
+          1526
         ]
       ]
     },
@@ -676,20 +742,20 @@
       "toSide": "bottom",
       "via": [
         [
-          424,
-          1111
+          436,
+          1121
         ],
         [
-          1658,
-          1111
+          1674,
+          1121
         ],
         [
-          1658,
-          691
+          1674,
+          701
         ],
         [
-          572,
-          691
+          584,
+          701
         ]
       ]
     },
@@ -701,20 +767,20 @@
       "toSide": "bottom",
       "via": [
         [
-          720,
-          1116
+          732,
+          1126
         ],
         [
-          82,
-          1116
+          90,
+          1126
         ],
         [
-          82,
-          486
+          90,
+          496
         ],
         [
-          1262.6666666666667,
-          486
+          1274.6666666666667,
+          496
         ]
       ]
     },
@@ -726,20 +792,20 @@
       "toSide": "bottom",
       "via": [
         [
-          720,
-          1121
+          732,
+          1091
         ],
         [
-          1650,
-          1121
+          1666,
+          1091
         ],
         [
-          1650,
-          701
+          1666,
+          671
         ],
         [
-          572,
-          701
+          584,
+          671
         ]
       ]
     },
@@ -751,20 +817,20 @@
       "toSide": "bottom",
       "via": [
         [
-          720,
-          1126
+          732,
+          1096
         ],
         [
-          90,
-          1126
+          98,
+          1096
         ],
         [
-          90,
-          1126
+          98,
+          1096
         ],
         [
-          1312,
-          1126
+          1324,
+          1096
         ]
       ]
     },
@@ -776,20 +842,20 @@
       "toSide": "bottom",
       "via": [
         [
-          720,
-          1091
+          732,
+          1101
         ],
         [
-          94,
-          1091
+          102,
+          1101
         ],
         [
-          94,
-          881
+          102,
+          891
         ],
         [
-          868.0000000000001,
-          881
+          880.0000000000001,
+          891
         ]
       ]
     },
@@ -801,11 +867,11 @@
       "toSide": "top",
       "via": [
         [
-          720,
+          732,
           1111
         ],
         [
-          868,
+          880,
           1111
         ]
       ]
@@ -818,20 +884,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1016,
-          1101
+          1028,
+          1111
         ],
         [
-          102,
-          1101
+          110,
+          1111
         ],
         [
-          102,
-          471
+          110,
+          481
         ],
         [
-          868.0000000000001,
-          471
+          880.0000000000001,
+          481
         ]
       ]
     },
@@ -843,20 +909,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1016,
-          1106
+          1028,
+          1116
         ],
         [
-          106,
-          1106
+          114,
+          1116
         ],
         [
-          106,
-          476
+          114,
+          486
         ],
         [
-          1262.6666666666667,
-          476
+          1274.6666666666667,
+          486
         ]
       ]
     },
@@ -868,20 +934,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1016,
-          1111
+          1028,
+          1121
         ],
         [
-          1626,
-          1111
+          1642,
+          1121
         ],
         [
-          1626,
-          691
+          1642,
+          701
         ],
         [
-          572,
-          691
+          584,
+          701
         ]
       ]
     },
@@ -893,20 +959,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1016,
-          1116
+          1028,
+          1126
         ],
         [
-          1622,
-          1116
+          1638,
+          1126
         ],
         [
-          1622,
-          1116
+          1638,
+          1126
         ],
         [
-          424,
-          1116
+          436,
+          1126
         ]
       ]
     },
@@ -918,20 +984,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1016,
-          1121
+          1028,
+          1091
         ],
         [
-          118,
-          1121
+          126,
+          1091
         ],
         [
-          118,
-          701
+          126,
+          671
         ],
         [
-          1164,
-          701
+          1176,
+          671
         ]
       ]
     },
@@ -950,20 +1016,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1016,
-          1091
+          1028,
+          1101
         ],
         [
-          126,
-          1091
+          134,
+          1101
         ],
         [
-          126,
-          881
+          134,
+          891
         ],
         [
-          868.0000000000001,
-          881
+          880.0000000000001,
+          891
         ]
       ]
     },
@@ -975,45 +1041,45 @@
       "toSide": "top",
       "via": [
         [
-          1016,
-          1096
+          1028,
+          1106
         ],
         [
-          1606,
-          1096
+          1622,
+          1106
         ],
         [
-          1606,
-          1336
+          1622,
+          1326
         ],
         [
-          473.33333333333337,
-          1336
+          485.33333333333337,
+          1326
         ]
       ]
     },
     {
       "from": "module11",
-      "to": "module18",
+      "to": "module19",
       "variant": "default",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          1016,
-          1101
+          1028,
+          1111
         ],
         [
-          1602,
-          1101
+          1618,
+          1111
         ],
         [
-          1602,
-          1541
+          1618,
+          1531
         ],
         [
-          868.0000000000001,
-          1541
+          1274.6666666666667,
+          1531
         ]
       ]
     },
@@ -1025,11 +1091,11 @@
       "toSide": "top",
       "via": [
         [
-          1016,
+          1028,
           1111
         ],
         [
-          868,
+          880,
           1111
         ]
       ]
@@ -1049,11 +1115,28 @@
       "toSide": "top",
       "via": [
         [
-          868,
+          880,
           271
         ],
         [
-          868.0000000000001,
+          880.0000000000001,
+          271
+        ]
+      ]
+    },
+    {
+      "from": "module0",
+      "to": "module3",
+      "variant": "default",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "via": [
+        [
+          880,
+          271
+        ],
+        [
+          1274.6666666666667,
           271
         ]
       ]
@@ -1066,20 +1149,20 @@
       "toSide": "top",
       "via": [
         [
-          868,
-          281
+          880,
+          256
         ],
         [
-          1586,
-          281
+          1598,
+          256
         ],
         [
-          1586,
-          471
+          1598,
+          496
         ],
         [
-          572,
-          471
+          584,
+          496
         ]
       ]
     },
@@ -1091,20 +1174,20 @@
       "toSide": "top",
       "via": [
         [
-          868,
-          286
+          880,
+          261
         ],
         [
-          154,
-          286
+          166,
+          261
         ],
         [
-          154,
-          886
+          166,
+          911
         ],
         [
-          720,
-          886
+          732,
+          911
         ]
       ]
     },
@@ -1116,20 +1199,20 @@
       "toSide": "top",
       "via": [
         [
-          868,
-          251
+          880,
+          266
         ],
         [
-          158,
-          251
+          170,
+          266
         ],
         [
-          158,
-          501
+          170,
+          486
         ],
         [
-          1164,
-          501
+          1176,
+          486
         ]
       ]
     },
@@ -1141,20 +1224,20 @@
       "toSide": "top",
       "via": [
         [
-          868,
-          256
+          880,
+          271
         ],
         [
-          162,
-          256
+          174,
+          271
         ],
         [
-          162,
-          706
+          174,
+          691
         ],
         [
-          473.33333333333337,
-          706
+          485.33333333333337,
+          691
         ]
       ]
     },
@@ -1166,20 +1249,20 @@
       "toSide": "top",
       "via": [
         [
-          868,
-          261
+          880,
+          276
         ],
         [
-          166,
-          261
+          178,
+          276
         ],
         [
-          166,
-          701
+          178,
+          686
         ],
         [
-          868.0000000000001,
-          701
+          880.0000000000001,
+          686
         ]
       ]
     },
@@ -1191,45 +1274,45 @@
       "toSide": "top",
       "via": [
         [
-          868,
-          266
+          880,
+          281
         ],
         [
-          170,
-          266
+          182,
+          281
         ],
         [
-          170,
-          696
+          182,
+          681
         ],
         [
-          1262.6666666666667,
-          696
+          1274.6666666666667,
+          681
         ]
       ]
     },
     {
       "from": "module0",
-      "to": "module20",
+      "to": "module21",
       "variant": "default",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          868,
-          271
+          880,
+          286
         ],
         [
-          1562,
-          271
+          1574,
+          286
         ],
         [
-          1562,
-          1741
+          1574,
+          1726
         ],
         [
-          868,
-          1741
+          1077.3333333333333,
+          1726
         ]
       ]
     },
@@ -1241,20 +1324,20 @@
       "toSide": "top",
       "via": [
         [
-          868,
-          276
+          880,
+          251
         ],
         [
-          178,
-          276
+          190,
+          251
         ],
         [
-          178,
-          1106
+          190,
+          1131
         ],
         [
-          868,
-          1106
+          880,
+          1131
         ]
       ]
     },
@@ -1266,20 +1349,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1312,
-          1121
+          1324,
+          1096
         ],
         [
-          1554,
-          1121
+          1566,
+          1096
         ],
         [
-          1554,
-          701
+          1566,
+          676
         ],
         [
-          572,
-          701
+          584,
+          676
         ]
       ]
     },
@@ -1291,20 +1374,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1312,
-          1126
+          1324,
+          1101
         ],
         [
-          186,
-          1126
+          198,
+          1101
         ],
         [
-          186,
-          916
+          198,
+          891
         ],
         [
-          868.0000000000001,
-          916
+          880.0000000000001,
+          891
         ]
       ]
     },
@@ -1316,11 +1399,11 @@
       "toSide": "top",
       "via": [
         [
-          1312,
+          1324,
           1111
         ],
         [
-          868,
+          880,
           1111
         ]
       ]
@@ -1333,20 +1416,20 @@
       "toSide": "bottom",
       "via": [
         [
-          473.33333333333337,
-          886
+          485.33333333333337,
+          901
         ],
         [
-          1542,
-          886
+          1554,
+          901
         ],
         [
-          1542,
-          676
+          1554,
+          691
         ],
         [
-          572,
-          676
+          584,
+          691
         ]
       ]
     },
@@ -1358,20 +1441,20 @@
       "toSide": "bottom",
       "via": [
         [
-          473.33333333333337,
-          891
+          485.33333333333337,
+          906
         ],
         [
-          198,
-          891
+          210,
+          906
         ],
         [
-          198,
-          681
+          210,
+          696
         ],
         [
-          1164,
-          681
+          1176,
+          696
         ]
       ]
     },
@@ -1383,20 +1466,20 @@
       "toSide": "bottom",
       "via": [
         [
-          868.0000000000001,
-          896
+          880.0000000000001,
+          911
         ],
         [
-          1534,
-          896
+          1546,
+          911
         ],
         [
-          1534,
-          686
+          1546,
+          701
         ],
         [
-          572,
-          686
+          584,
+          701
         ]
       ]
     },
@@ -1408,45 +1491,45 @@
       "toSide": "bottom",
       "via": [
         [
-          868.0000000000001,
-          901
+          880.0000000000001,
+          916
         ],
         [
-          206,
-          901
+          218,
+          916
         ],
         [
-          206,
-          691
+          218,
+          706
         ],
         [
-          1164,
-          691
+          1176,
+          706
         ]
       ]
     },
     {
       "from": "module7",
-      "to": "module19",
+      "to": "module20",
       "variant": "default",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          868.0000000000001,
-          906
+          880.0000000000001,
+          881
         ],
         [
-          1526,
-          906
+          1538,
+          881
         ],
         [
-          1526,
-          1526
+          1538,
+          1761
         ],
         [
-          1262.6666666666667,
-          1526
+          682.6666666666666,
+          1761
         ]
       ]
     },
@@ -1458,20 +1541,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1262.6666666666667,
-          911
+          1274.6666666666667,
+          886
         ],
         [
-          1522,
-          911
+          1534,
+          886
         ],
         [
-          1522,
-          701
+          1534,
+          676
         ],
         [
-          572,
-          701
+          584,
+          676
         ]
       ]
     },
@@ -1483,20 +1566,20 @@
       "toSide": "bottom",
       "via": [
         [
-          1262.6666666666667,
-          916
+          1274.6666666666667,
+          891
         ],
         [
-          218,
-          916
+          230,
+          891
         ],
         [
-          218,
-          706
+          230,
+          681
         ],
         [
-          1164,
-          706
+          1176,
+          681
         ]
       ]
     },
@@ -1508,70 +1591,70 @@
       "toSide": "bottom",
       "via": [
         [
-          868,
-          1301
+          880,
+          1316
         ],
         [
-          1514,
-          1301
+          1526,
+          1316
         ],
         [
-          1514,
-          671
+          1526,
+          686
         ],
         [
-          572,
-          671
+          584,
+          686
         ]
       ]
     },
     {
       "from": "module13",
-      "to": "module17",
+      "to": "module18",
       "variant": "default",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          868,
-          1306
+          880,
+          1321
         ],
         [
-          1510,
-          1306
+          1522,
+          1321
         ],
         [
-          1510,
-          1546
+          1522,
+          1531
         ],
         [
-          473.33333333333337,
-          1546
+          880.0000000000001,
+          1531
         ]
       ]
     },
     {
       "from": "module13",
-      "to": "module19",
+      "to": "module20",
       "variant": "default",
       "fromSide": "bottom",
       "toSide": "top",
       "via": [
         [
-          868,
-          1311
+          880,
+          1326
         ],
         [
-          1506,
-          1311
+          1518,
+          1326
         ],
         [
-          1506,
-          1541
+          1518,
+          1736
         ],
         [
-          1262.6666666666667,
-          1541
+          682.6666666666666,
+          1736
         ]
       ]
     }
@@ -1596,10 +1679,10 @@
     },
     {
       "dot": "cyan",
-      "title": "adapters/worker · 3 个源文件",
+      "title": "adapters/worker · 4 个源文件",
       "items": [
         "目录：src/adapters/worker",
-        "公开导出：ComputeHost、ComputeTransport、Computed、WorkerFileSnapshot、createMessageBatch、createWorkerFileCache",
+        "公开导出：ComputeHost、ComputeTransport、Computed、WorkerFileSnapshot、compilerCacheDirectory、createCompilerCache、createMessageBatch、createWorkerFileCache",
         "依赖契约：Cancellation、LanguageRequest、LanguageResult、Logger、WorkspaceDependency、WorkspaceDirectoryEntry、WorkspacePathSnapshot、WorkspaceReader"
       ]
     },
@@ -1670,7 +1753,7 @@
     },
     {
       "dot": "emerald",
-      "title": "CSS / WXSS / SCSS / Less · 8 个源文件",
+      "title": "CSS / WXSS / SCSS / Less · 9 个源文件",
       "items": [
         "目录：src/languages/css",
         "公开导出：CssModule、createCssModule",
@@ -1682,7 +1765,7 @@
     },
     {
       "dot": "emerald",
-      "title": "TypeScript / JavaScript · 30 个源文件",
+      "title": "TypeScript / JavaScript · 32 个源文件",
       "items": [
         "目录：src/languages/typescript",
         "公开导出：createComponentScriptResolver、createDataPathPlugin、createScriptNavigationPlugin、createScriptResolver、createWxsPlugin、historyHints、historyScript、historySemantic、prepareScriptCompiler",
@@ -1699,7 +1782,7 @@
         "目录：src/languages/wxml",
         "公开导出：WxmlOptions、createComponentResolver、createDatasetFeatures、createInstanceFeatures、createNavigatorPlugin、createRenameFeatures、createRouteContextResolver、createTemplateResolver、createWxmlPlugin、navigatorAccesses、templateFileReferences、wxmlPlugin",
         "声明能力：自动闭合、codeActions、补全、定义跳转、diagnostics、documentSymbols、foldingRanges、highlights、悬浮、标签联动、references、rename、selectionRanges、signatureHelp",
-        "依赖契约：Cancellation、CodeAction、Completion、ComponentEvent、ComponentExtractionScope、ComponentInspection、ComponentLocation、ComponentMember、ComponentProperty、ComponentResolver、ComponentScriptInfo、ComponentScriptResolver、ComponentUsages、DatasetAccess、Definition、Diagnostic、FileReference、FoldingRegion、Hover、InstanceAccess、LanguageFeatures、LanguagePlugin、LanguageRequest、LinkedEditing、NavigationStep、OutlineSymbol、ProjectFileResolver、ProjectPathQuery、RenameTarget、RouteAccess、RouteContextResolver、RouteResolver、ScriptDefinitionResolver、ScriptModule、SemanticType、StyleClassResolver、TemplateBinding、TemplateContext、TemplateExpression、TemplateScope、TextEdit、TextRange、WorkspaceDependency、WorkspaceReader、WorkspaceText",
+        "依赖契约：Cancellation、CodeAction、Completion、ComponentEvent、ComponentExtractionScope、ComponentInspection、ComponentLocation、ComponentMember、ComponentProperty、ComponentResolver、ComponentScriptInfo、ComponentScriptResolver、ComponentUsages、DatasetAccess、Definition、Diagnostic、FileReference、FoldingRegion、Hover、InstanceAccess、LanguageFeatures、LanguagePlugin、LanguageRequest、LanguageResult、LinkedEditing、NavigationStep、OutlineSymbol、ProjectFileResolver、ProjectPathQuery、RenameTarget、RouteAccess、RouteContextResolver、RouteResolver、ScriptDefinitionResolver、ScriptModule、SemanticType、StyleClassResolver、TemplateBinding、TemplateContext、TemplateExpression、TemplateScope、TextEdit、TextRange、WorkspaceDependency、WorkspaceReader、WorkspaceText",
         "语言资源：grammars: wxml",
         "语言资源：languages: wxml",
         "语言资源：snippets: wxml"

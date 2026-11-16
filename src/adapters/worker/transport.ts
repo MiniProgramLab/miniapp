@@ -11,8 +11,12 @@ interface Pending {
 /** 工作线程启动参数由组合入口提供，适配器不导入语言内部实现。 */
 export interface ComputeHost {
   filename: string; reader: WorkspaceReader; logger: Logger;
+  /** 缓存目录由编辑器宿主提供，虚拟或只读宿主可不启用。 */
+  cacheDirectory?: string;
   roots(): readonly string[];
   settings(uri: string): ComputeSettings;
+  /** 提供修订时才能跨请求复用资源设置，无此端口继续逐次取快照。 */
+  settingsRevision?(uri: string): string;
 }
 /** 消费端只接收已核验的结果和依赖。 */
 export interface Computed<T> { value: T; dependencies: readonly WorkspaceDependency[] }
@@ -26,6 +30,9 @@ export class ComputeTransport {
   private readonly versions = new Map<string, string>();
   /** 文档槽只属于当前线程，按最近使用顺序替换。 */
   private readonly documents: { snapshot: ComputeRequest['document']; used: number }[] = [];
+  /** 配置槽与文档槽独立，不反复传输相同资源设置。 */
+  private readonly settingsSlots: { key: string; used: number }[] = [];
+  private readonly settingsCache = new Map<string, { revision: string; value: ComputeSettings; weight: number }>();
   private readonly scopes = new WeakMap<object, number>();
   private serial = 0;
   private generation = 0;
@@ -57,6 +64,7 @@ export class ComputeTransport {
     if (this.worker !== worker) return;
     this.worker = undefined;
     this.documents.length = 0;
+    this.settingsSlots.length = 0;
     if (++this.failures >= 2) this.failedUntil = Date.now() + 5000;
     for (const job of this.jobs.values()) job.reject(error);
     this.jobs.clear(); this.stopTimer();
@@ -69,6 +77,7 @@ export class ComputeTransport {
     if (Date.now() < this.failedUntil) throw new Error('语义线程暂时不可用。');
     if (this.worker) return this.worker;
     const worker = new Worker(this.host.filename, { workerData: { session: ++this.generation,
+      cacheDirectory: this.host.cacheDirectory,
       revision: !!this.host.reader.revision, directory: !!this.host.reader.directory, entries: !!this.host.reader.entries, findFiles: !!this.host.reader.findFiles } });
     this.worker = worker;
     const send = createMessageBatch<ComputeReadReply>((messages) => { if (worker === this.worker) worker.postMessage(messages.length === 1 ? messages[0] : messages); });
@@ -140,7 +149,7 @@ export class ComputeTransport {
   }
 
   /** 配置按本次请求涉及的资源取快照，跨模板调用保留各资源设置。 */
-  private settings(request: LanguageRequest, args: unknown[]): Record<string, ComputeSettings> {
+  private settings(request: LanguageRequest, args: unknown[]): { value: Record<string, ComputeSettings>; key: string } {
     const uris = new Set([request.document.uri]);
     const visit = (value: unknown, depth: number): void => {
       if (depth > 16 || uris.size >= 128) return;
@@ -149,7 +158,22 @@ export class ComputeTransport {
       else if (value && typeof value === 'object') for (const [key, item] of Object.entries(value)) if (key !== 'text' && key !== 'cancellation') visit(item, depth + 1);
     };
     visit(args, 0);
-    return Object.fromEntries([...uris].map((uri) => [uri, this.host.settings(uri)]));
+    const value: Record<string, ComputeSettings> = {}, keys: unknown[] = [];
+    for (const uri of uris) {
+      const revision = this.host.settingsRevision?.(uri), cached = this.settingsCache.get(uri);
+      let current = revision !== undefined && cached?.revision === revision ? cached : undefined;
+      if (!current) {
+        const settings = this.host.settings(uri), serialized = JSON.stringify(settings);
+        current = { revision: revision ?? '', value: settings, weight: serialized.length };
+        if (revision !== undefined && current.weight <= 100000) {
+          this.settingsCache.delete(uri); this.settingsCache.set(uri, current);
+          while (this.settingsCache.size > 256 || [...this.settingsCache.values()].reduce((sum, item) => sum + item.weight, 0) > 1_000_000) this.settingsCache.delete(this.settingsCache.keys().next().value!);
+        }
+        keys.push([uri, revision === undefined ? ['value', serialized] : ['revision', revision]]);
+      } else keys.push([uri, ['revision', revision]]);
+      value[uri] = current.value;
+    }
+    return { value, key: JSON.stringify(keys) };
   }
 
   /** 补全详情函数留在线程内，宿主只保留有界句柄与原请求版本。 */
@@ -186,19 +210,28 @@ export class ComputeTransport {
   }
 
   /** 重复快照只传槽号；同版本不同草稿仍传全文，超大文本不驻留。 */
-  private send(worker: Worker, message: ComputeRequest): void {
+  private send(worker: Worker, message: ComputeRequest, settingsKey: string): void {
+    let wire: ComputeWireRequest = message;
+    if (settingsKey.length <= 100000) {
+      let slot = this.settingsSlots.findIndex((item) => item.key === settingsKey);
+      if (slot >= 0) { wire = { ...wire, settings: slot }; this.settingsSlots[slot]!.used = message.id; }
+      else {
+        slot = this.settingsSlots.length < 4 ? this.settingsSlots.length : this.settingsSlots.reduce((oldest, item, index, all) => item.used < all[oldest]!.used ? index : oldest, 0);
+        this.settingsSlots[slot] = { key: settingsKey, used: message.id }; wire = { ...wire, settingsSlot: slot };
+      }
+    }
     const document = message.document;
-    if (!document.text.length || document.text.length > 2_000_000) { worker.postMessage(message); return; }
+    if (!document.text.length || document.text.length > 2_000_000) { worker.postMessage(wire); return; }
     let slot = this.documents.findIndex(({ snapshot }) => snapshot.uri === document.uri);
     const previous = this.documents[slot];
     if (previous && previous.snapshot.version === document.version && previous.snapshot.languageId === document.languageId
       && previous.snapshot.unversioned === document.unversioned && previous.snapshot.text === document.text) {
-      worker.postMessage({ ...message, document: slot } satisfies ComputeWireRequest);
+      worker.postMessage({ ...wire, document: slot } satisfies ComputeWireRequest);
       previous.used = message.id; return;
     }
     if (slot < 0) slot = this.documents.length < 4 ? this.documents.length
       : this.documents.reduce((oldest, item, i, all) => item.used < all[oldest]!.used ? i : oldest, 0);
-    worker.postMessage({ ...message, slot } satisfies ComputeWireRequest);
+    worker.postMessage({ ...wire, slot } satisfies ComputeWireRequest);
     this.documents[slot] = { snapshot: document, used: message.id };
   }
 
@@ -221,20 +254,24 @@ export class ComputeTransport {
         scope = this.scopes.get(request.analysisScope);
         if (scope === undefined) { scope = ++this.scopeSerial; this.scopes.set(request.analysisScope, scope); }
       }
+      const settings = method === 'path' ? { value: {}, key: 'path' } : this.settings(request, args);
       const message: ComputeRequest = { kind: 'query', id, method, args, document: request.document,
         offset: request.offset,
-        cancellation: cancellation.buffer as SharedArrayBuffer, roots, settings: method === 'path' ? {} : this.settings(request, args),
+        cancellation: cancellation.buffer as SharedArrayBuffer, roots, settings: settings.value,
         baseline: [...dependencies].map(([uri, revision]) => ({ uri, revision })),
         deferCompletionDetails: !!request.deferCompletionDetails, navigation: !!reader.navigation?.active, ...(scope === undefined ? {} : { scope }) };
       const reply = await new Promise<ComputeReply>((resolve, reject) => {
-        this.send(worker, message);
+        // 已被编辑器取消的任务立即同步取消位，无需等待下一次轮询。
+        for (const job of this.jobs.values()) if (job.request.cancellation.isCancellationRequested) Atomics.store(job.cancellation, 0, 1);
+        this.send(worker, message, settings.key);
         this.jobs.set(id, { request, cancellation, dependencies, resolve, reject }); this.poll();
       });
       if (reply.error) throw new Error(reply.error);
       for (const item of reply.dependencies) if (!dependencies.has(item.uri)) dependencies.set(item.uri, item.revision);
       for (const uri of reply.unobserved) if (reader.revision && !dependencies.has(uri)) dependencies.set(uri, reader.revision(uri));
       const changed = reader.revision ? [...dependencies].filter(([uri, version]) => reader.revision!(uri) !== version) : [];
-      if ((reply.stale || changed.length) && !request.cancellation.isCancellationRequested) {
+      const settingsChanged = method !== 'path' && !!this.host.settingsRevision && settings.key !== this.settings(request, args).key;
+      if ((reply.stale || changed.length || settingsChanged) && !request.cancellation.isCancellationRequested) {
         // 已有文件事件无需再次全局失效，避免并发重试互相废弃刚完成的图。
         if (!this.changes && reader.revision) for (const [uri] of changed) {
           const current = reader.revision(uri);
@@ -264,6 +301,7 @@ export class ComputeTransport {
   dispose(): void {
     this.disposed = true; this.changes?.dispose(); this.stopTimer();
     this.versions.clear();
+    this.settingsCache.clear(); this.settingsSlots.length = 0;
     const worker = this.worker;
     if (worker) this.fail(worker, new Error('语义线程已卸载。'));
   }

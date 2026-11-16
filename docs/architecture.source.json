@@ -78,6 +78,7 @@
     {
       "name": "adapters/worker",
       "files": [
+        "src/adapters/worker/compiler-cache.ts",
         "src/adapters/worker/file-cache.ts",
         "src/adapters/worker/message-batch.ts",
         "src/adapters/worker/transport.ts"
@@ -87,6 +88,8 @@
         "ComputeTransport",
         "Computed",
         "WorkerFileSnapshot",
+        "compilerCacheDirectory",
+        "createCompilerCache",
         "createMessageBatch",
         "createWorkerFileCache"
       ],
@@ -426,6 +429,7 @@
         "src/languages/css/parser.ts",
         "src/languages/css/preview.ts",
         "src/languages/css/project.ts",
+        "src/languages/css/symbol-index.ts",
         "src/languages/css/types.ts",
         "src/languages/css/uri.ts"
       ],
@@ -482,7 +486,9 @@
         "src/languages/typescript/rename.ts",
         "src/languages/typescript/routes.ts",
         "src/languages/typescript/script-resolver.ts",
+        "src/languages/typescript/semantic-cache.ts",
         "src/languages/typescript/semantic-types.ts",
+        "src/languages/typescript/snapshot-map.ts",
         "src/languages/typescript/template-values.ts",
         "src/languages/typescript/values.ts",
         "src/languages/typescript/wxs-calls.ts",
@@ -636,6 +642,7 @@
         "LanguageFeatures",
         "LanguagePlugin",
         "LanguageRequest",
+        "LanguageResult",
         "LinkedEditing",
         "NavigationStep",
         "OutlineSymbol",
@@ -809,6 +816,16 @@
     },
     {
       "from": "adapters/worker",
+      "to": "npm:node:module",
+      "typeOnly": false
+    },
+    {
+      "from": "adapters/worker",
+      "to": "npm:node:path",
+      "typeOnly": false
+    },
+    {
+      "from": "adapters/worker",
       "to": "npm:node:worker_threads",
       "typeOnly": false
     },
@@ -900,6 +917,11 @@
     {
       "from": "extension",
       "to": "adapters/vscode",
+      "typeOnly": false
+    },
+    {
+      "from": "extension",
+      "to": "adapters/worker",
       "typeOnly": false
     },
     {

@@ -505,7 +505,7 @@
 
     <!-- Main Diagram -->
     <div class="diagram-container">
-      <svg viewBox="0 0 1736 2016" role="img" aria-label="miniapp 插件分层架构 — miniprogramlab.miniapp · 箭头表示源码依赖方向 · 实线：运行时 · 虚线：仅类型 (architecture diagram)">
+      <svg viewBox="0 0 1760 2016" role="img" aria-label="miniapp 插件分层架构 — miniprogramlab.miniapp · 箭头表示源码依赖方向 · 实线：运行时 · 虚线：仅类型 (architecture diagram)">
         <!-- Definitions -->
         <defs>
           <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
@@ -531,205 +531,217 @@
         <text x="40" y="32" class="t-primary" font-size="25" font-weight="600">miniapp 插件分层架构</text>
         <text x="40" y="56" class="t-muted" font-size="12">miniprogramlab.miniapp · 箭头表示源码依赖方向 · 实线：运行时 · 虚线：仅类型</text>
         <!-- 分层边界置于模块下方 -->
-        <rect x="264" y="86" width="1208" height="150" rx="0" class="c-region" stroke-width="1"/>
-        <text x="272" y="104" class="t-cloud" font-size="13" font-weight="600">扩展装配层</text>
+        <rect x="276" y="86" width="1208" height="150" rx="0" class="c-region" stroke-width="1"/>
+        <text x="284" y="104" class="t-cloud" font-size="13" font-weight="600">扩展装配层</text>
 
-        <rect x="264" y="296" width="1208.0000000000002" height="150" rx="0" class="c-region" stroke-width="1"/>
-        <text x="272" y="314" class="t-cloud" font-size="13" font-weight="600">编辑器适配层</text>
+        <rect x="276" y="296" width="1208.0000000000002" height="150" rx="0" class="c-region" stroke-width="1"/>
+        <text x="284" y="314" class="t-cloud" font-size="13" font-weight="600">编辑器适配层</text>
 
-        <rect x="264" y="506" width="1208" height="150" rx="0" class="c-region" stroke-width="1"/>
-        <text x="272" y="524" class="t-cloud" font-size="13" font-weight="600">公共契约与插件底座</text>
+        <rect x="276" y="506" width="1208" height="150" rx="0" class="c-region" stroke-width="1"/>
+        <text x="284" y="524" class="t-cloud" font-size="13" font-weight="600">公共契约与插件底座</text>
 
-        <rect x="264" y="716" width="1208.0000000000002" height="150" rx="0" class="c-region" stroke-width="1"/>
-        <text x="272" y="734" class="t-cloud" font-size="13" font-weight="600">语言能力层</text>
+        <rect x="276" y="716" width="1208.0000000000002" height="150" rx="0" class="c-region" stroke-width="1"/>
+        <text x="284" y="734" class="t-cloud" font-size="13" font-weight="600">语言能力层</text>
 
-        <rect x="264" y="926" width="1208" height="360" rx="0" class="c-region" stroke-width="1"/>
-        <text x="272" y="944" class="t-cloud" font-size="13" font-weight="600">共享解析与工程服务</text>
+        <rect x="276" y="926" width="1208" height="360" rx="0" class="c-region" stroke-width="1"/>
+        <text x="284" y="944" class="t-cloud" font-size="13" font-weight="600">共享解析与工程服务</text>
 
-        <rect x="264" y="1346" width="1208.0000000000002" height="570" rx="0" class="c-region" stroke-width="1"/>
-        <text x="272" y="1364" class="t-cloud" font-size="13" font-weight="600">编辑器宿主与基础依赖</text>
+        <rect x="276" y="1346" width="1208.0000000000002" height="570" rx="0" class="c-region" stroke-width="1"/>
+        <text x="284" y="1364" class="t-cloud" font-size="13" font-weight="600">编辑器宿主与基础依赖</text>
 
         <!-- Connection paths (before components for correct z-order) -->
-        <path d="M 473.33333333333337 426 L 473.33333333333337 461 L 1706 461 L 1706 1551 L 1262.6666666666667 1551 L 1262.6666666666667 1586" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 481 L 572 481 L 572 536" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 481 L 1164 481 L 1164 536" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 476 L 1694 476 L 1694 1326 L 473.33333333333337 1326 L 473.33333333333337 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 481 L 1690 481 L 1690 1321 L 868.0000000000001 1321 L 868.0000000000001 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 486 L 1686 486 L 1686 1316 L 1262.6666666666667 1316 L 1262.6666666666667 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 491 L 1682 491 L 1682 1521 L 473.33333333333337 1521 L 473.33333333333337 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 496 L 1678 496 L 1678 1726 L 868 1726 L 868 1796" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 426 L 868.0000000000001 461 L 1674 461 L 1674 1131 L 868 1131 L 868 1166" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 1262.6666666666667 426 L 1262.6666666666667 481 L 572 481 L 572 536" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 1262.6666666666667 426 L 1262.6666666666667 471 L 1666 471 L 1666 911 L 424 911 L 424 956" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 1262.6666666666667 426 L 1262.6666666666667 476 L 1662 476 L 1662 1536 L 868.0000000000001 1536 L 868.0000000000001 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 424 1056 L 424 1111 L 1658 1111 L 1658 691 L 572 691 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 720 1056 L 720 1116 L 82 1116 L 82 486 L 1262.6666666666667 486 L 1262.6666666666667 426" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 720 1056 L 720 1121 L 1650 1121 L 1650 701 L 572 701 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 720 1056 L 720 1126 L 90 1126 L 90 1126 L 1312 1126 L 1312 1056" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 720 1056 L 720 1091 L 94 1091 L 94 881 L 868.0000000000001 881 L 868.0000000000001 846" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 720 1056 L 720 1111 L 868 1111 L 868 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1016 1056 L 1016 1101 L 102 1101 L 102 471 L 868.0000000000001 471 L 868.0000000000001 426" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1016 1056 L 1016 1106 L 106 1106 L 106 476 L 1262.6666666666667 476 L 1262.6666666666667 426" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1016 1056 L 1016 1111 L 1626 1111 L 1626 691 L 572 691 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 1016 1056 L 1016 1116 L 1622 1116 L 1622 1116 L 424 1116 L 424 1056" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 1016 1056 L 1016 1121 L 118 1121 L 118 701 L 1164 701 L 1164 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1146 1006 L 1182 1006" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1016 1056 L 1016 1091 L 126 1091 L 126 881 L 868.0000000000001 881 L 868.0000000000001 846" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1016 1056 L 1016 1096 L 1606 1096 L 1606 1336 L 473.33333333333337 1336 L 473.33333333333337 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1016 1056 L 1016 1101 L 1602 1101 L 1602 1541 L 868.0000000000001 1541 L 868.0000000000001 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1016 1056 L 1016 1111 L 868 1111 L 868 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 886 586 L 850 586" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 868 216 L 868 271 L 868.0000000000001 271 L 868.0000000000001 326" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 216 L 868 281 L 1586 281 L 1586 471 L 572 471 L 572 536" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 868 216 L 868 286 L 154 286 L 154 886 L 720 886 L 720 956" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 216 L 868 251 L 158 251 L 158 501 L 1164 501 L 1164 536" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 216 L 868 256 L 162 256 L 162 706 L 473.33333333333337 706 L 473.33333333333337 746" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 216 L 868 261 L 166 261 L 166 701 L 868.0000000000001 701 L 868.0000000000001 746" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 216 L 868 266 L 170 266 L 170 696 L 1262.6666666666667 696 L 1262.6666666666667 746" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 216 L 868 271 L 1562 271 L 1562 1741 L 868 1741 L 868 1796" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 216 L 868 276 L 178 276 L 178 1106 L 868 1106 L 868 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1312 1056 L 1312 1121 L 1554 1121 L 1554 701 L 572 701 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 1312 1056 L 1312 1126 L 186 1126 L 186 916 L 868.0000000000001 916 L 868.0000000000001 846" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1312 1056 L 1312 1111 L 868 1111 L 868 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 473.33333333333337 846 L 473.33333333333337 886 L 1542 886 L 1542 676 L 572 676 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 473.33333333333337 846 L 473.33333333333337 891 L 198 891 L 198 681 L 1164 681 L 1164 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 846 L 868.0000000000001 896 L 1534 896 L 1534 686 L 572 686 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 868.0000000000001 846 L 868.0000000000001 901 L 206 901 L 206 691 L 1164 691 L 1164 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868.0000000000001 846 L 868.0000000000001 906 L 1526 906 L 1526 1526 L 1262.6666666666667 1526 L 1262.6666666666667 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 1262.6666666666667 846 L 1262.6666666666667 911 L 1522 911 L 1522 701 L 572 701 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 1262.6666666666667 846 L 1262.6666666666667 916 L 218 916 L 218 706 L 1164 706 L 1164 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 1266 L 868 1301 L 1514 1301 L 1514 671 L 572 671 L 572 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
-        <path d="M 868 1266 L 868 1306 L 1510 1306 L 1510 1546 L 473.33333333333337 1546 L 473.33333333333337 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
-        <path d="M 868 1266 L 868 1311 L 1506 1311 L 1506 1541 L 1262.6666666666667 1541 L 1262.6666666666667 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 485.33333333333337 426 L 485.33333333333337 461 L 1730 461 L 1730 1761 L 682.6666666666666 1761 L 682.6666666666666 1796" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 481 L 584 481 L 584 536" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 481 L 1176 481 L 1176 536" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 476 L 1718 476 L 1718 1326 L 485.33333333333337 1326 L 485.33333333333337 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 481 L 1714 481 L 1714 1321 L 880.0000000000001 1321 L 880.0000000000001 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 486 L 1710 486 L 1710 1316 L 1274.6666666666667 1316 L 1274.6666666666667 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 491 L 1706 491 L 1706 1521 L 880.0000000000001 1521 L 880.0000000000001 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 496 L 1702 496 L 1702 1726 L 1077.3333333333333 1726 L 1077.3333333333333 1796" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 426 L 880.0000000000001 461 L 1698 461 L 1698 1131 L 880 1131 L 880 1166" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 1274.6666666666667 426 L 1274.6666666666667 481 L 584 481 L 584 536" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 1274.6666666666667 426 L 1274.6666666666667 471 L 1690 471 L 1690 911 L 436 911 L 436 956" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 1274.6666666666667 426 L 1274.6666666666667 476 L 1686 476 L 1686 1536 L 485.33333333333337 1536 L 485.33333333333337 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1274.6666666666667 426 L 1274.6666666666667 481 L 1682 481 L 1682 1531 L 880.0000000000001 1531 L 880.0000000000001 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1274.6666666666667 426 L 1274.6666666666667 486 L 1678 486 L 1678 1526 L 1274.6666666666667 1526 L 1274.6666666666667 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 436 1056 L 436 1121 L 1674 1121 L 1674 701 L 584 701 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 732 1056 L 732 1126 L 90 1126 L 90 496 L 1274.6666666666667 496 L 1274.6666666666667 426" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 732 1056 L 732 1091 L 1666 1091 L 1666 671 L 584 671 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 732 1056 L 732 1096 L 98 1096 L 98 1096 L 1324 1096 L 1324 1056" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 732 1056 L 732 1101 L 102 1101 L 102 891 L 880.0000000000001 891 L 880.0000000000001 846" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 732 1056 L 732 1111 L 880 1111 L 880 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1028 1056 L 1028 1111 L 110 1111 L 110 481 L 880.0000000000001 481 L 880.0000000000001 426" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1028 1056 L 1028 1116 L 114 1116 L 114 486 L 1274.6666666666667 486 L 1274.6666666666667 426" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1028 1056 L 1028 1121 L 1642 1121 L 1642 701 L 584 701 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 1028 1056 L 1028 1126 L 1638 1126 L 1638 1126 L 436 1126 L 436 1056" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 1028 1056 L 1028 1091 L 126 1091 L 126 671 L 1176 671 L 1176 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1158 1006 L 1194 1006" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1028 1056 L 1028 1101 L 134 1101 L 134 891 L 880.0000000000001 891 L 880.0000000000001 846" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1028 1056 L 1028 1106 L 1622 1106 L 1622 1326 L 485.33333333333337 1326 L 485.33333333333337 1376" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1028 1056 L 1028 1111 L 1618 1111 L 1618 1531 L 1274.6666666666667 1531 L 1274.6666666666667 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1028 1056 L 1028 1111 L 880 1111 L 880 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 898 586 L 862 586" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 880 216 L 880 271 L 880.0000000000001 271 L 880.0000000000001 326" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 271 L 1274.6666666666667 271 L 1274.6666666666667 326" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 256 L 1598 256 L 1598 496 L 584 496 L 584 536" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 880 216 L 880 261 L 166 261 L 166 911 L 732 911 L 732 956" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 266 L 170 266 L 170 486 L 1176 486 L 1176 536" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 271 L 174 271 L 174 691 L 485.33333333333337 691 L 485.33333333333337 746" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 276 L 178 276 L 178 686 L 880.0000000000001 686 L 880.0000000000001 746" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 281 L 182 281 L 182 681 L 1274.6666666666667 681 L 1274.6666666666667 746" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 286 L 1574 286 L 1574 1726 L 1077.3333333333333 1726 L 1077.3333333333333 1796" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 216 L 880 251 L 190 251 L 190 1131 L 880 1131 L 880 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1324 1056 L 1324 1096 L 1566 1096 L 1566 676 L 584 676 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 1324 1056 L 1324 1101 L 198 1101 L 198 891 L 880.0000000000001 891 L 880.0000000000001 846" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1324 1056 L 1324 1111 L 880 1111 L 880 1166" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 485.33333333333337 846 L 485.33333333333337 901 L 1554 901 L 1554 691 L 584 691 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 485.33333333333337 846 L 485.33333333333337 906 L 210 906 L 210 696 L 1176 696 L 1176 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 846 L 880.0000000000001 911 L 1546 911 L 1546 701 L 584 701 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 880.0000000000001 846 L 880.0000000000001 916 L 218 916 L 218 706 L 1176 706 L 1176 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880.0000000000001 846 L 880.0000000000001 881 L 1538 881 L 1538 1761 L 682.6666666666666 1761 L 682.6666666666666 1796" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 1274.6666666666667 846 L 1274.6666666666667 886 L 1534 886 L 1534 676 L 584 676 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 1274.6666666666667 846 L 1274.6666666666667 891 L 230 891 L 230 681 L 1176 681 L 1176 636" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 1266 L 880 1316 L 1526 1316 L 1526 686 L 584 686 L 584 636" class="a-dashed" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        <path d="M 880 1266 L 880 1321 L 1522 1321 L 1522 1531 L 880.0000000000001 1531 L 880.0000000000001 1586" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        <path d="M 880 1266 L 880 1326 L 1518 1326 L 1518 1736 L 682.6666666666666 1736 L 682.6666666666666 1796" class="a-default" stroke-width="1.5" marker-end="url(#arrowhead)"/>
 
         <!-- Components -->
-        <rect x="294" y="116" width="1148" height="100" rx="0" class="c-mask"/>
-        <rect x="294" y="116" width="1148" height="100" rx="0" class="c-cloud" stroke-width="1.5"/>
-        <text x="868" y="164" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">组合入口</text>
-        <text x="868" y="180" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
-        <text x="868" y="208" class="t-cloud" font-size="11" text-anchor="middle">src/extension.ts · 注入依赖 · 注册插件 · 暴露 API</text>
+        <rect x="306" y="116" width="1148" height="100" rx="0" class="c-mask"/>
+        <rect x="306" y="116" width="1148" height="100" rx="0" class="c-cloud" stroke-width="1.5"/>
+        <text x="880" y="164" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">组合入口</text>
+        <text x="880" y="180" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
+        <text x="880" y="208" class="t-cloud" font-size="11" text-anchor="middle">src/extension.ts · 注入依赖 · 注册插件 · 暴露 API</text>
 
-        <rect x="294" y="326" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="294" y="326" width="358.6666666666667" height="100" rx="0" class="c-frontend" stroke-width="1.5"/>
-        <text x="473.33333333333337" y="374" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">adapters/typescript</text>
-        <text x="473.33333333333337" y="390" class="t-muted" font-size="13" text-anchor="middle">0 个公开导出</text>
-        <text x="473.33333333333337" y="418" class="t-frontend" font-size="11" text-anchor="middle">src/adapters/typescript</text>
+        <rect x="306" y="326" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="306" y="326" width="358.6666666666667" height="100" rx="0" class="c-frontend" stroke-width="1.5"/>
+        <text x="485.33333333333337" y="374" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">adapters/typescript</text>
+        <text x="485.33333333333337" y="390" class="t-muted" font-size="13" text-anchor="middle">0 个公开导出</text>
+        <text x="485.33333333333337" y="418" class="t-frontend" font-size="11" text-anchor="middle">src/adapters/typescript</text>
 
-        <rect x="688.6666666666667" y="326" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="688.6666666666667" y="326" width="358.6666666666667" height="100" rx="0" class="c-frontend" stroke-width="1.5"/>
-        <text x="868.0000000000001" y="374" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">VS Code / Cursor 适配器</text>
-        <text x="868.0000000000001" y="390" class="t-muted" font-size="13" text-anchor="middle">12 个公开导出</text>
-        <text x="868.0000000000001" y="418" class="t-frontend" font-size="11" text-anchor="middle">src/adapters/vscode</text>
+        <rect x="700.6666666666667" y="326" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="700.6666666666667" y="326" width="358.6666666666667" height="100" rx="0" class="c-frontend" stroke-width="1.5"/>
+        <text x="880.0000000000001" y="374" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">VS Code / Cursor 适配器</text>
+        <text x="880.0000000000001" y="390" class="t-muted" font-size="13" text-anchor="middle">12 个公开导出</text>
+        <text x="880.0000000000001" y="418" class="t-frontend" font-size="11" text-anchor="middle">src/adapters/vscode</text>
 
-        <rect x="1083.3333333333335" y="326" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="1083.3333333333335" y="326" width="358.6666666666667" height="100" rx="0" class="c-frontend" stroke-width="1.5"/>
-        <text x="1262.6666666666667" y="374" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">adapters/worker</text>
-        <text x="1262.6666666666667" y="390" class="t-muted" font-size="13" text-anchor="middle">6 个公开导出</text>
-        <text x="1262.6666666666667" y="418" class="t-frontend" font-size="11" text-anchor="middle">src/adapters/worker</text>
+        <rect x="1095.3333333333335" y="326" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="1095.3333333333335" y="326" width="358.6666666666667" height="100" rx="0" class="c-frontend" stroke-width="1.5"/>
+        <text x="1274.6666666666667" y="374" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">adapters/worker</text>
+        <text x="1274.6666666666667" y="390" class="t-muted" font-size="13" text-anchor="middle">8 个公开导出</text>
+        <text x="1274.6666666666667" y="418" class="t-frontend" font-size="11" text-anchor="middle">src/adapters/worker</text>
 
-        <rect x="294" y="536" width="556" height="100" rx="0" class="c-mask"/>
-        <rect x="294" y="536" width="556" height="100" rx="0" class="c-cloud" stroke-width="1.5"/>
-        <text x="572" y="584" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">公共 API 与能力契约</text>
-        <text x="572" y="600" class="t-muted" font-size="13" text-anchor="middle">84 个公开导出</text>
-        <text x="572" y="628" class="t-cloud" font-size="11" text-anchor="middle">src/api</text>
+        <rect x="306" y="536" width="556" height="100" rx="0" class="c-mask"/>
+        <rect x="306" y="536" width="556" height="100" rx="0" class="c-cloud" stroke-width="1.5"/>
+        <text x="584" y="584" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">公共 API 与能力契约</text>
+        <text x="584" y="600" class="t-muted" font-size="13" text-anchor="middle">84 个公开导出</text>
+        <text x="584" y="628" class="t-cloud" font-size="11" text-anchor="middle">src/api</text>
 
-        <rect x="886" y="536" width="556" height="100" rx="0" class="c-mask"/>
-        <rect x="886" y="536" width="556" height="100" rx="0" class="c-cloud" stroke-width="1.5"/>
-        <text x="1164" y="584" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">插件底座</text>
-        <text x="1164" y="600" class="t-muted" font-size="13" text-anchor="middle">10 个公开导出</text>
-        <text x="1164" y="628" class="t-cloud" font-size="11" text-anchor="middle">src/core</text>
+        <rect x="898" y="536" width="556" height="100" rx="0" class="c-mask"/>
+        <rect x="898" y="536" width="556" height="100" rx="0" class="c-cloud" stroke-width="1.5"/>
+        <text x="1176" y="584" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">插件底座</text>
+        <text x="1176" y="600" class="t-muted" font-size="13" text-anchor="middle">10 个公开导出</text>
+        <text x="1176" y="628" class="t-cloud" font-size="11" text-anchor="middle">src/core</text>
 
-        <rect x="294" y="746" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="294" y="746" width="358.6666666666667" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="473.33333333333337" y="794" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">CSS / WXSS / SCSS / Less</text>
-        <text x="473.33333333333337" y="810" class="t-muted" font-size="13" text-anchor="middle">定义跳转 · 悬浮</text>
-        <text x="473.33333333333337" y="838" class="t-backend" font-size="11" text-anchor="middle">src/languages/css</text>
+        <rect x="306" y="746" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="306" y="746" width="358.6666666666667" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="485.33333333333337" y="794" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">CSS / WXSS / SCSS / Less</text>
+        <text x="485.33333333333337" y="810" class="t-muted" font-size="13" text-anchor="middle">定义跳转 · 悬浮</text>
+        <text x="485.33333333333337" y="838" class="t-backend" font-size="11" text-anchor="middle">src/languages/css</text>
 
-        <rect x="688.6666666666667" y="746" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="688.6666666666667" y="746" width="358.6666666666667" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="868.0000000000001" y="794" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">TypeScript / JavaScript</text>
-        <text x="868.0000000000001" y="810" class="t-muted" font-size="13" text-anchor="middle">8 项编辑能力</text>
-        <text x="868.0000000000001" y="838" class="t-backend" font-size="11" text-anchor="middle">src/languages/typescript</text>
+        <rect x="700.6666666666667" y="746" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="700.6666666666667" y="746" width="358.6666666666667" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="880.0000000000001" y="794" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">TypeScript / JavaScript</text>
+        <text x="880.0000000000001" y="810" class="t-muted" font-size="13" text-anchor="middle">8 项编辑能力</text>
+        <text x="880.0000000000001" y="838" class="t-backend" font-size="11" text-anchor="middle">src/languages/typescript</text>
 
-        <rect x="1083.3333333333335" y="746" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="1083.3333333333335" y="746" width="358.6666666666667" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="1262.6666666666667" y="794" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">WXML</text>
-        <text x="1262.6666666666667" y="810" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
-        <text x="1262.6666666666667" y="838" class="t-backend" font-size="11" text-anchor="middle">src/languages/wxml</text>
+        <rect x="1095.3333333333335" y="746" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="1095.3333333333335" y="746" width="358.6666666666667" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="1274.6666666666667" y="794" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">WXML</text>
+        <text x="1274.6666666666667" y="810" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
+        <text x="1274.6666666666667" y="838" class="t-backend" font-size="11" text-anchor="middle">src/languages/wxml</text>
 
-        <rect x="294" y="956" width="260" height="100" rx="0" class="c-mask"/>
-        <rect x="294" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="424" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">compute-protocol</text>
-        <text x="424" y="1020" class="t-muted" font-size="13" text-anchor="middle">9 个公开导出</text>
-        <text x="424" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/compute-protocol</text>
+        <rect x="306" y="956" width="260" height="100" rx="0" class="c-mask"/>
+        <rect x="306" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="436" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">compute-protocol</text>
+        <text x="436" y="1020" class="t-muted" font-size="13" text-anchor="middle">9 个公开导出</text>
+        <text x="436" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/compute-protocol</text>
 
-        <rect x="590" y="956" width="260" height="100" rx="0" class="c-mask"/>
-        <rect x="590" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="720" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">compute-services</text>
-        <text x="720" y="1020" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
-        <text x="720" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/compute-services</text>
+        <rect x="602" y="956" width="260" height="100" rx="0" class="c-mask"/>
+        <rect x="602" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="732" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">compute-services</text>
+        <text x="732" y="1020" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
+        <text x="732" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/compute-services</text>
 
-        <rect x="886" y="956" width="260" height="100" rx="0" class="c-mask"/>
-        <rect x="886" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="1016" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">compute-worker</text>
-        <text x="1016" y="1020" class="t-muted" font-size="13" text-anchor="middle">0 个公开导出</text>
-        <text x="1016" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/compute-worker</text>
+        <rect x="898" y="956" width="260" height="100" rx="0" class="c-mask"/>
+        <rect x="898" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="1028" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">compute-worker</text>
+        <text x="1028" y="1020" class="t-muted" font-size="13" text-anchor="middle">0 个公开导出</text>
+        <text x="1028" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/compute-worker</text>
 
-        <rect x="1182" y="956" width="260" height="100" rx="0" class="c-mask"/>
-        <rect x="1182" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="1312" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">history-service</text>
-        <text x="1312" y="1020" class="t-muted" font-size="13" text-anchor="middle">2 个公开导出</text>
-        <text x="1312" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/history-service</text>
+        <rect x="1194" y="956" width="260" height="100" rx="0" class="c-mask"/>
+        <rect x="1194" y="956" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="1324" y="1004" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">history-service</text>
+        <text x="1324" y="1020" class="t-muted" font-size="13" text-anchor="middle">2 个公开导出</text>
+        <text x="1324" y="1048" class="t-backend" font-size="11" text-anchor="middle">src/history-service</text>
 
-        <rect x="738" y="1166" width="260" height="100" rx="0" class="c-mask"/>
-        <rect x="738" y="1166" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
-        <text x="868" y="1214" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">智能文件解析</text>
-        <text x="868" y="1230" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
-        <text x="868" y="1258" class="t-backend" font-size="11" text-anchor="middle">src/resolution</text>
+        <rect x="750" y="1166" width="260" height="100" rx="0" class="c-mask"/>
+        <rect x="750" y="1166" width="260" height="100" rx="0" class="c-backend" stroke-width="1.5"/>
+        <text x="880" y="1214" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">智能文件解析</text>
+        <text x="880" y="1230" class="t-muted" font-size="13" text-anchor="middle">14 项编辑能力</text>
+        <text x="880" y="1258" class="t-backend" font-size="11" text-anchor="middle">src/resolution</text>
 
-        <rect x="294" y="1376" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="294" y="1376" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
-        <text x="473.33333333333337" y="1424" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:async_hooks</text>
-        <text x="473.33333333333337" y="1440" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
-        <text x="473.33333333333337" y="1468" class="t-external" font-size="11" text-anchor="middle">node:async_hooks</text>
+        <rect x="306" y="1376" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="306" y="1376" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="485.33333333333337" y="1424" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:async_hooks</text>
+        <text x="485.33333333333337" y="1440" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="485.33333333333337" y="1468" class="t-external" font-size="11" text-anchor="middle">node:async_hooks</text>
 
-        <rect x="688.6666666666667" y="1376" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="688.6666666666667" y="1376" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
-        <text x="868.0000000000001" y="1424" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:child_process</text>
-        <text x="868.0000000000001" y="1440" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
-        <text x="868.0000000000001" y="1468" class="t-external" font-size="11" text-anchor="middle">node:child_process</text>
+        <rect x="700.6666666666667" y="1376" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="700.6666666666667" y="1376" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="880.0000000000001" y="1424" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:child_process</text>
+        <text x="880.0000000000001" y="1440" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="880.0000000000001" y="1468" class="t-external" font-size="11" text-anchor="middle">node:child_process</text>
 
-        <rect x="1083.3333333333335" y="1376" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="1083.3333333333335" y="1376" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
-        <text x="1262.6666666666667" y="1424" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:fs</text>
-        <text x="1262.6666666666667" y="1440" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
-        <text x="1262.6666666666667" y="1468" class="t-external" font-size="11" text-anchor="middle">node:fs</text>
+        <rect x="1095.3333333333335" y="1376" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="1095.3333333333335" y="1376" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="1274.6666666666667" y="1424" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:fs</text>
+        <text x="1274.6666666666667" y="1440" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="1274.6666666666667" y="1468" class="t-external" font-size="11" text-anchor="middle">node:fs</text>
 
-        <rect x="294" y="1586" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="294" y="1586" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
-        <text x="473.33333333333337" y="1634" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:path</text>
-        <text x="473.33333333333337" y="1650" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
-        <text x="473.33333333333337" y="1678" class="t-external" font-size="11" text-anchor="middle">node:path</text>
+        <rect x="306" y="1586" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="306" y="1586" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="485.33333333333337" y="1634" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:module</text>
+        <text x="485.33333333333337" y="1650" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="485.33333333333337" y="1678" class="t-external" font-size="11" text-anchor="middle">node:module</text>
 
-        <rect x="688.6666666666667" y="1586" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="688.6666666666667" y="1586" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
-        <text x="868.0000000000001" y="1634" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:worker_threads</text>
-        <text x="868.0000000000001" y="1650" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
-        <text x="868.0000000000001" y="1678" class="t-external" font-size="11" text-anchor="middle">node:worker_threads</text>
+        <rect x="700.6666666666667" y="1586" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="700.6666666666667" y="1586" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="880.0000000000001" y="1634" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:path</text>
+        <text x="880.0000000000001" y="1650" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="880.0000000000001" y="1678" class="t-external" font-size="11" text-anchor="middle">node:path</text>
 
-        <rect x="1083.3333333333335" y="1586" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="1083.3333333333335" y="1586" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
-        <text x="1262.6666666666667" y="1634" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">typescript</text>
-        <text x="1262.6666666666667" y="1650" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
-        <text x="1262.6666666666667" y="1678" class="t-external" font-size="11" text-anchor="middle">typescript</text>
+        <rect x="1095.3333333333335" y="1586" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="1095.3333333333335" y="1586" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="1274.6666666666667" y="1634" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">node:worker_threads</text>
+        <text x="1274.6666666666667" y="1650" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="1274.6666666666667" y="1678" class="t-external" font-size="11" text-anchor="middle">node:worker_threads</text>
 
-        <rect x="688.6666666666666" y="1796" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
-        <rect x="688.6666666666666" y="1796" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
-        <text x="868" y="1844" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">vscode</text>
-        <text x="868" y="1860" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
-        <text x="868" y="1888" class="t-external" font-size="11" text-anchor="middle">vscode</text>
+        <rect x="503.3333333333333" y="1796" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="503.3333333333333" y="1796" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="682.6666666666666" y="1844" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">typescript</text>
+        <text x="682.6666666666666" y="1860" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="682.6666666666666" y="1888" class="t-external" font-size="11" text-anchor="middle">typescript</text>
+
+        <rect x="898" y="1796" width="358.6666666666667" height="100" rx="0" class="c-mask"/>
+        <rect x="898" y="1796" width="358.6666666666667" height="100" rx="0" class="c-external" stroke-width="1.5"/>
+        <text x="1077.3333333333333" y="1844" class="t-primary" font-size="17" font-weight="600" text-anchor="middle">vscode</text>
+        <text x="1077.3333333333333" y="1860" class="t-muted" font-size="13" text-anchor="middle">外部运行时 / 类型依赖</text>
+        <text x="1077.3333333333333" y="1888" class="t-external" font-size="11" text-anchor="middle">vscode</text>
 
         <!-- Connection labels -->
+
+
+
 
 
 
@@ -827,11 +839,11 @@
       <div class="card">
         <div class="card-header">
           <div class="card-dot cyan"></div>
-          <h3>adapters/worker · 3 个源文件</h3>
+          <h3>adapters/worker · 4 个源文件</h3>
         </div>
         <ul>
           <li>&bull; 目录：src/adapters/worker</li>
-          <li>&bull; 公开导出：ComputeHost、ComputeTransport、Computed、WorkerFileSnapshot、createMessageBatch、createWorkerFileCache</li>
+          <li>&bull; 公开导出：ComputeHost、ComputeTransport、Computed、WorkerFileSnapshot、compilerCacheDirectory、createCompilerCache、createMessageBatch、createWorkerFileCache</li>
           <li>&bull; 依赖契约：Cancellation、LanguageRequest、LanguageResult、Logger、WorkspaceDependency、WorkspaceDirectoryEntry、WorkspacePathSnapshot、WorkspaceReader</li>
         </ul>
       </div>
@@ -925,7 +937,7 @@
       <div class="card">
         <div class="card-header">
           <div class="card-dot emerald"></div>
-          <h3>CSS / WXSS / SCSS / Less · 8 个源文件</h3>
+          <h3>CSS / WXSS / SCSS / Less · 9 个源文件</h3>
         </div>
         <ul>
           <li>&bull; 目录：src/languages/css</li>
@@ -940,7 +952,7 @@
       <div class="card">
         <div class="card-header">
           <div class="card-dot emerald"></div>
-          <h3>TypeScript / JavaScript · 30 个源文件</h3>
+          <h3>TypeScript / JavaScript · 32 个源文件</h3>
         </div>
         <ul>
           <li>&bull; 目录：src/languages/typescript</li>
@@ -961,7 +973,7 @@
           <li>&bull; 目录：src/languages/wxml</li>
           <li>&bull; 公开导出：WxmlOptions、createComponentResolver、createDatasetFeatures、createInstanceFeatures、createNavigatorPlugin、createRenameFeatures、createRouteContextResolver、createTemplateResolver、createWxmlPlugin、navigatorAccesses、templateFileReferences、wxmlPlugin</li>
           <li>&bull; 声明能力：自动闭合、codeActions、补全、定义跳转、diagnostics、documentSymbols、foldingRanges、highlights、悬浮、标签联动、references、rename、selectionRanges、signatureHelp</li>
-          <li>&bull; 依赖契约：Cancellation、CodeAction、Completion、ComponentEvent、ComponentExtractionScope、ComponentInspection、ComponentLocation、ComponentMember、ComponentProperty、ComponentResolver、ComponentScriptInfo、ComponentScriptResolver、ComponentUsages、DatasetAccess、Definition、Diagnostic、FileReference、FoldingRegion、Hover、InstanceAccess、LanguageFeatures、LanguagePlugin、LanguageRequest、LinkedEditing、NavigationStep、OutlineSymbol、ProjectFileResolver、ProjectPathQuery、RenameTarget、RouteAccess、RouteContextResolver、RouteResolver、ScriptDefinitionResolver、ScriptModule、SemanticType、StyleClassResolver、TemplateBinding、TemplateContext、TemplateExpression、TemplateScope、TextEdit、TextRange、WorkspaceDependency、WorkspaceReader、WorkspaceText</li>
+          <li>&bull; 依赖契约：Cancellation、CodeAction、Completion、ComponentEvent、ComponentExtractionScope、ComponentInspection、ComponentLocation、ComponentMember、ComponentProperty、ComponentResolver、ComponentScriptInfo、ComponentScriptResolver、ComponentUsages、DatasetAccess、Definition、Diagnostic、FileReference、FoldingRegion、Hover、InstanceAccess、LanguageFeatures、LanguagePlugin、LanguageRequest、LanguageResult、LinkedEditing、NavigationStep、OutlineSymbol、ProjectFileResolver、ProjectPathQuery、RenameTarget、RouteAccess、RouteContextResolver、RouteResolver、ScriptDefinitionResolver、ScriptModule、SemanticType、StyleClassResolver、TemplateBinding、TemplateContext、TemplateExpression、TemplateScope、TextEdit、TextRange、WorkspaceDependency、WorkspaceReader、WorkspaceText</li>
           <li>&bull; 语言资源：grammars: wxml</li>
           <li>&bull; 语言资源：languages: wxml</li>
           <li>&bull; 语言资源：snippets: wxml</li>

@@ -120,7 +120,7 @@ function pageUpdateSummary(project: ScriptProject, values: Values, registrations
 }
 
 /** 批量诊断沿用单点分析规则，按需计算修复和表达式类型。 */
-export function analyzeTemplate(project: ScriptProject, request: LanguageRequest, expression: TemplateExpression, scopes: readonly TemplateScope[] | undefined, context: Awaited<ReturnType<typeof queryContext>>, diagnosticsOnly: boolean): ExpressionInfo | undefined {
+export function analyzeTemplate(project: ScriptProject, request: LanguageRequest, expression: TemplateExpression, scopes: readonly TemplateScope[] | undefined, context: Awaited<ReturnType<typeof queryContext>>, diagnosticsOnly: boolean, includeType = !diagnosticsOnly): ExpressionInfo | undefined {
   if (!context || !context.registrations.length || context.values.exhausted || project.exhausted || project.cancelled) return undefined;
   const { values, roots } = context;
   const { openScope, updated } = pageUpdateSummary(project, values, context.registrations);
@@ -148,7 +148,9 @@ export function analyzeTemplate(project: ScriptProject, request: LanguageRequest
     if (ts.isPropertyAccessExpression(node)) {
       visit(node.expression);
       const parents = evaluate(node.expression, roots, values);
-      const fields = parents.map((item) => values.fields(item));
+      // 成员存在性只读取名称，避免为每条诊断展开对象全部字段的类型与声明。
+      const names = ts.isIdentifier(node.name) ? new Set([node.name.text]) : undefined;
+      const fields = parents.map((item) => values.fields(item, new Set(), names, false));
       const known = parents.length && parents.every((item) => {
         if (item.members) return true;
         const resolved = values.resolve(item);
@@ -157,7 +159,9 @@ export function analyzeTemplate(project: ScriptProject, request: LanguageRequest
           return !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) && !values.checker.getIndexTypeOfType(type, ts.IndexKind.String);
         });
       });
-      if (known && ts.isIdentifier(node.name) && fields.every((field) => !field.has(node.name.text))) missing(node.name, () => [...new Set(fields.flatMap((field) => [...field.keys()]))], true);
+      if (known && ts.isIdentifier(node.name) && fields.every((field) => !field.has(node.name.text))) {
+        missing(node.name, () => [...new Set(parents.flatMap((item) => [...values.fields(item, new Set(), undefined, false).keys()]))], true);
+      }
       return;
     }
     if (ts.isPropertyAssignment(node)) { visit(node.initializer); return; }
@@ -174,7 +178,7 @@ export function analyzeTemplate(project: ScriptProject, request: LanguageRequest
   const node = statement && ts.isExpressionStatement(statement) ? statement.expression : undefined;
   if (node) visit(node);
   // WXS 参数检查继续沿用同一求值预算。
-  const type = node && (!diagnosticsOnly || expression.event || expression.modules?.length) ? valueType(values, evaluate(node, roots, values)) : { kind: 'unknown' as const, display: 'unknown' };
+  const type = node && (includeType || expression.event || expression.modules?.length) ? valueType(values, evaluate(node, roots, values)) : { kind: 'unknown' as const, display: 'unknown' };
   /** 已存在的标量或对象字段不能充当处理函数，未知类型和通用 Function 保持兼容。 */
   const nonCallable = (type: SemanticType): boolean => type.alternatives ? type.alternatives.every(nonCallable) : type.kind !== 'unknown' && type.kind !== 'function' && type.display !== 'Function';
   if (expression.event && !diagnostics.length && nonCallable(type)) {

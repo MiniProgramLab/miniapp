@@ -2,6 +2,8 @@ import { ambientIndex } from './ambient-index';
 import type { AmbientIndex } from './ambient-index';
 import ts from 'typescript';
 import { programSource } from './parsed-source';
+import { SnapshotMap } from './snapshot-map';
+import { SemanticQueryCache } from './semantic-cache';
 import type { Cancellation, LanguageRequest, ProjectFileResolver, ScriptAdapter, WorkspaceDependency, WorkspaceReader, WorkspaceText } from '../../api';
 
 /** 脚本预算由公共计算契约描述，保留现有模块类型名称。 */
@@ -40,19 +42,25 @@ function moduleReference(target: string, from: string): string {
 interface CachedProject {
   readonly key: string;
   readonly input: string | undefined;
-  readonly documents: Map<string, WorkspaceText | undefined>;
-  readonly sources: Map<string, ts.SourceFile>;
-  readonly resolutions: Map<string, ts.ResolvedModuleFull>;
+  documents: ReadonlyMap<string, WorkspaceText | undefined>;
+  readonly sources: ReadonlyMap<string, ts.SourceFile>;
+  readonly resolutions: ReadonlyMap<string, ts.ResolvedModuleFull>;
   readonly mapped: Set<string>;
   readonly revisions: Map<string, string>;
   readonly options: ts.CompilerOptions;
   readonly program: { program: ts.Program; entry: ts.SourceFile };
   readonly weight: number;
   readonly exhausted: boolean;
+  readonly queries: QueryState;
 }
+
+/** 查询结果随当前图更新，跨图只暂存上一份可验证的结果。 */
+interface QueryState { cache?: SemanticQueryCache; previous?: SemanticQueryCache; disabled?: boolean }
 
 /** 最多保留八份图、两千四百万字符，容纳大型页面并限制常驻内存。 */
 const projectCaches = new WeakMap<NonNullable<WorkspaceReader['revision']>, CachedProject[]>();
+/** 合并后的配置按目录和实际配置依赖共享，正文编辑不重复探测配置。 */
+const configurationCaches = new WeakMap<NonNullable<WorkspaceReader['revision']>, Map<string, { options: ts.CompilerOptions; roots: readonly string[] | undefined; dependencies: ReadonlyMap<string, string> }>>();
 
 /** 同一修订域的等价快照共享建图，项目、入口、设置和文本仍分别核对。 */
 const pendingProjects = new WeakMap<object, Map<string, { readonly input: string | undefined; readonly callers: Set<Cancellation>; readonly promise: Promise<ScriptProject> }>>();
@@ -99,9 +107,12 @@ function preprocess(source: ts.SourceFile, revision: WorkspaceReader['revision']
 
 /** 只读脚本图将异步文件端口转换为 TypeScript 的同步内存宿主。 */
 export class ScriptProject {
-  readonly sources = new Map<string, ts.SourceFile>();
-  readonly documents = new Map<string, WorkspaceText | undefined>();
-  private readonly resolutions = new Map<string, ts.ResolvedModuleFull>();
+  private readonly buildingSources = new Map<string, ts.SourceFile>();
+  private ownSources: ReadonlyMap<string, ts.SourceFile> = this.buildingSources;
+  /** 构建后的语法索引只读共享，避免热查询复制整份源码表。 */
+  get sources(): ReadonlyMap<string, ts.SourceFile> { return this.ownSources; }
+  readonly documents = new SnapshotMap<string, WorkspaceText | undefined>();
+  private readonly resolutions = new SnapshotMap<string, ts.ResolvedModuleFull>();
   private readonly reading = new Map<string, Promise<WorkspaceText | undefined>>();
   private readonly readingDirectories = new Map<string, Promise<boolean>>();
   private readonly directories = new Map<string, boolean>();
@@ -120,6 +131,7 @@ export class ScriptProject {
   private navigationConfigured = false;
   private program: { program: ts.Program; entry: ts.SourceFile } | undefined;
   private built = false;
+  private queries: QueryState = {};
   private readonly files: ProjectFileResolver | undefined;
   private readonly mapped = new Set<string>();
   private readonly ambientRoots = new Set<string>();
@@ -148,6 +160,22 @@ export class ScriptProject {
 
   /** 静态适配规则属于当前请求的设置快照。 */
   get adapters(): readonly ScriptAdapter[] { return this.settings.adapters ?? []; }
+
+  /** 仅完整且可核验的图复用纯数据结果，导航说明继续执行完整查询。 */
+  get semanticQueries(): SemanticQueryCache | undefined {
+    if (!this.program || !this.reader.revision || this.exhausted || this.cancelled || this.reader.navigation?.active || this.queries.disabled) {
+      delete this.queries.previous; return undefined;
+    }
+    if (!this.queries.cache) {
+      if ([...this.sources.values()].reduce((total, source) => total + source.text.length, 0) > 2_000_000) {
+        this.queries.disabled = true; delete this.queries.previous; return undefined;
+      }
+      const shape = JSON.stringify([this.options, [...this.resolutions].sort(([left], [right]) => left.localeCompare(right))]);
+      this.queries.cache = new SemanticQueryCache(this.sources, shape, this.queries.previous, () => this.cancelled);
+      delete this.queries.previous;
+    }
+    return this.queries.cache;
+  }
 
   /** 查询阶段沿用读取阶段的追踪作用域，普通请求不保存说明。 */
   explain(step: import('../../api').NavigationStep): void { this.reader.navigation?.record(step); }
@@ -294,6 +322,16 @@ export class ScriptProject {
 
   /** 从最近的 tsconfig/jsconfig 读取继承后的编译选项，禁用目录扫描。 */
   private async configure(entry: string): Promise<void> {
+    const revision = this.reader.revision;
+    const key = JSON.stringify([this.root, directory(entry), !!this.settings.preferImplementations]);
+    const cache = revision && !this.reader.navigation?.active ? configurationCaches.get(revision) : undefined;
+    const previous = cache?.get(key);
+    if (previous && [...previous.dependencies].every(([uri, version]) => revision!(uri) === version)) {
+      this.options = { ...previous.options }; this.declarationRoots = previous.roots;
+      this.configRevisions = new Map(previous.dependencies);
+      for (const [uri, version] of previous.dependencies) { this.revisions.set(uri, version); this.observe(uri); }
+      cache!.delete(key); cache!.set(key, previous); return;
+    }
     let current = directory(entry);
     let config: string | undefined;
     for (let depth = 0; depth < 40 && !this.cancelled; depth++) {
@@ -339,6 +377,12 @@ export class ScriptProject {
     };
     this.configRevisions = new Map(this.revisions);
     this.configRevisions.delete(entry); this.configRevisions.delete(this.request.document.uri);
+    if (revision && !this.reader.navigation?.active && !this.cancelled && !this.exhausted && [...this.configRevisions].every(([uri, version]) => revision(uri) === version)) {
+      const state = cache ?? new Map();
+      state.delete(key); state.set(key, { options: { ...this.options }, roots: this.declarationRoots, dependencies: new Map(this.configRevisions) });
+      while (state.size > 32 || [...state.values()].reduce((total, item) => total + item.dependencies.size, 0) > 8192) state.delete(state.keys().next().value!);
+      configurationCaches.set(revision, state);
+    }
   }
 
   /** 内存探测也登记原始修订，缓存不能漏掉缺失路径和目录结构。 */
@@ -498,7 +542,7 @@ export class ScriptProject {
       const leanComments = /\.[cm]?tsx?$/i.test(current) && !content.text.includes('(') && !content.text.includes('=>');
       const source = previous?.text === content.text ? previous : programSource(this.reader, current, content.text, this.options,
         leanComments ? ts.JSDocParsingMode.ParseForTypeErrors : ts.JSDocParsingMode.ParseAll, /\.wxs$/i.test(current) ? ts.ScriptKind.JS : undefined);
-      this.sources.set(current, source);
+      this.buildingSources.set(current, source);
       if (library) this.libraryFiles++;
       const info = preprocess(source, this.reader.revision);
       const imports = this.entryImports?.uri === current ? info.importedFiles.filter((item) => this.entryImports!.names.has(item.fileName)) : info.importedFiles;
@@ -547,20 +591,24 @@ export class ScriptProject {
       versions.set(uri, version);
     }
     if ([...versions].some(([uri, version]) => revision(uri) !== version)) return false;
-    for (const [uri, document] of replacements) cached.documents.set(uri, document);
+    // 替换快照容器，不修改旧请求共享的底图。
+    const documents = new Map(cached.documents);
+    for (const [uri, document] of replacements) documents.set(uri, document);
+    cached.documents = documents;
     for (const [uri, version] of versions) cached.revisions.set(uri, version);
     return true;
   }
 
   /** 合并建图后复制查询状态，依赖仍登记到当前调用者的追踪作用域。 */
   private adopt(project: ScriptProject): void {
-    for (const [uri, document] of project.documents) if (uri !== this.request.document.uri) this.documents.set(uri, document);
-    for (const [uri, source] of project.sources) this.sources.set(uri, source);
-    for (const [name, target] of project.resolutions) this.resolutions.set(name, target);
+    this.documents.inherit(project.documents);
+    this.ownSources = project.ownSources;
+    this.resolutions.inherit(project.resolutions);
     for (const uri of project.mapped) this.mapped.add(uri);
     for (const [uri, version] of project.revisions) { this.revisions.set(uri, version); this.reader.revision?.(uri); }
     this.options = project.options;
     this.program = project.program;
+    this.queries = project.queries;
     this.exhausted = project.exhausted;
     if (this.exhausted) this.explain({ code: 'budget', message: '共享脚本图仍受解析预算限制，当前结果不完整。' });
   }
@@ -578,13 +626,14 @@ export class ScriptProject {
     const cached = cache?.find((item) => item.key === key);
     if (cached && cached.input === input && await this.unchanged(cached) && !this.cancelled) {
       this.reader.navigation?.record({ code: 'cached', message: `复用已核验依赖修订的脚本图，包含 ${cached.sources.size} 份源码及 ${Object.keys(cached.options.paths ?? {}).length} 条 paths 映射。`, uri: cached.program.entry.fileName });
-      for (const [uri, document] of cached.documents) if (uri !== this.request.document.uri) this.documents.set(uri, document);
-      for (const [uri, source] of cached.sources) this.sources.set(uri, source);
-      for (const [name, target] of cached.resolutions) this.resolutions.set(name, target);
+      this.documents.inherit(cached.documents);
+      this.ownSources = cached.sources;
+      this.resolutions.inherit(cached.resolutions);
       for (const uri of cached.mapped) this.mapped.add(uri);
       for (const [uri, revision] of cached.revisions) this.revisions.set(uri, revision);
       this.options = cached.options;
       this.program = cached.program;
+      this.queries = cached.queries;
       this.exhausted = cached.exhausted;
       if (this.exhausted) this.explain({ code: 'budget', message: '缓存脚本图仍受解析预算限制，未将部分结果视为完整上下文。', uri: cached.program.entry.fileName });
       cache!.splice(cache!.indexOf(cached), 1); cache!.push(cached);
@@ -612,6 +661,14 @@ export class ScriptProject {
     }
     // 同一入口重建时复用未变化的语法树，类型关系仍由新 Program 核验。
     this.previousSources = cached?.sources;
+    const previousQueries = cached?.queries.cache;
+    // 配置、目录及阴性路径变化仍按整个语义环境失效。
+    let reuseQueries = !!previousQueries;
+    // 不用回调捕获旧图，避免编译器宿主闭包保留历史 Program。
+    if (cached && reuseQueries) for (const [uri, version] of cached.revisions) {
+      if (revision!(uri) !== version && !cached.sources.has(uri)) { reuseQueries = false; break; }
+    }
+    this.queries = reuseQueries && previousQueries ? { previous: previousQueries } : {};
     const base = this.request.document.uri.replace(/\.wxml$/i, '');
     let entry: string | undefined = entryUri;
     for (const extension of entry ? [] : ['.ts', '.tsx', '.js', '.jsx', '.mts', '.cts', '.mjs', '.cjs']) {
@@ -656,7 +713,7 @@ export class ScriptProject {
       const weight = [...this.documents.values()].reduce((total, document) => total + (document?.text.length ?? 0), 0);
       if (weight <= 16_000_000 && [...this.revisions].every(([uri, version]) => revision(uri) === version)) {
         const entries = (projectCaches.get(revision) ?? []).filter((item) => item.key !== key);
-        entries.push({ key, input, documents: this.documents, sources: this.sources, resolutions: this.resolutions, mapped: this.mapped, revisions: this.revisions, options: this.options, program: this.program, weight, exhausted: this.exhausted });
+        entries.push({ key, input, documents: this.documents, sources: this.sources, resolutions: this.resolutions, mapped: this.mapped, revisions: this.revisions, options: this.options, program: this.program, weight, exhausted: this.exhausted, queries: this.queries });
         while (entries.length > 8 || entries.reduce((total, item) => total + item.weight, 0) > 24_000_000) entries.shift();
         projectCaches.set(revision, entries);
       }

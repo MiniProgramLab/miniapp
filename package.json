@@ -63,6 +63,7 @@
     "dev:check": "tsc --noEmit && node scripts/check-boundaries.mjs && node scripts/build.mjs && tsc -p tsconfig.api.json",
     "dev:test": "node --import tsx --test tests/*.test.ts tests/*.test.mjs",
     "dev:bench": "node --import tsx scripts/benchmark.mts",
+    "dev:bench:runtime": "node --expose-gc --import tsx scripts/benchmark-runtime.mts",
     "dev:metadata": "node --import tsx scripts/update-component-events.mts",
     "dev:test:host": "pnpm dev:check && node scripts/test-host.mjs",
     "dev:package": "pnpm dev:check && node scripts/package.mjs",

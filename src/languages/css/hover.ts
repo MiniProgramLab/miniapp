@@ -3,6 +3,7 @@ import { referenceAt, symbolName } from './parser';
 import { argumentsIn, conditionalDeclaration, declarationComment, declarationOf, tokenAt, uncertainAssignment } from './preview';
 import type { StyleDeclaration } from './preview';
 import { StyleProject } from './project';
+import { styleDeclarationSymbol } from './symbol-index';
 import type { CssOptions, ImportEdge, StyleIndex, SymbolReference } from './types';
 
 /** 展开结果保留引用链及不确定状态，不执行工作区中的 Sass。 */
@@ -18,6 +19,8 @@ interface MixinContext {
   readonly bindings: ReadonlyMap<string, PreviewValue>;
   readonly globalOffset: number;
   readonly globalSource: StyleIndex;
+  /** 默认参数逐个建立绑定，版本防止同一上下文内借用旧参数值。 */
+  bindingVersion: number;
 }
 
 /** 单次请求记录已访问导入边，用于模块配置及传统导入的父作用域。 */
@@ -37,7 +40,7 @@ async function declarations(project: StyleProject, definitions: readonly Definit
   const result: StyleDeclaration[] = [];
   for (const definition of definitions) {
     const index = await project.index(definition.uri);
-    const symbol = index?.symbols.find((item) => item.range.start === definition.range.start && item.range.end === definition.range.end);
+    const symbol = index && styleDeclarationSymbol(index, definition.range.start, definition.range.end);
     if (index && symbol) result.push(declarationOf(index, symbol));
   }
   return result;
@@ -55,9 +58,15 @@ export async function provideStyleHover(reader: WorkspaceReader, request: Langua
   if (!reference || !['variable', 'mixin', 'function'].includes(reference.kind)) return undefined;
   const notes = new Set<string>();
   let visits = 0, work = 0;
+  /** 同次悬浮只复用确定值，保留原始求值成本和深度用于预算核验。 */
+  const memo = new Map<string, { value: PreviewValue; visits: number; work: number; depth: number; weight: number }>();
+  const contexts = new WeakMap<MixinContext, number>();
+  const frames: { start: number; maximum: number }[] = [];
+  let contextSerial = 0, memoWeight = 0;
 
   /** 引用次数、文本量、深度及取消共同约束单次悬浮的成本。 */
   function available(depth: number, size = 0): boolean {
+    for (const frame of frames) frame.maximum = Math.max(frame.maximum, depth);
     work += size;
     if (request.cancellation.isCancellationRequested) return false;
     if (++visits <= 256 && depth <= 40 && work <= 200_000) return true;
@@ -106,8 +115,35 @@ export async function provideStyleHover(reader: WorkspaceReader, request: Langua
     return undefined;
   }
 
-  /** 变量初始化固定在声明之前；混入局部变量额外使用调用时的全局环境。 */
+  /** 参数环境、导入关系与递归路径均核对后，才复用完整的展开结果。 */
   async function valueOf(declaration: StyleDeclaration, context: MixinContext | undefined, trail: ReadonlySet<string>, depth: number): Promise<PreviewValue> {
+    if (context && !contexts.has(context)) contexts.set(context, ++contextSerial);
+    const key = JSON.stringify([declaration.index.uri, declaration.symbol.range.start, context ? contexts.get(context) : 0, context?.bindingVersion, links.length]);
+    const cached = memo.get(key);
+    if (cached && !declaration.uncertain && !request.cancellation.isCancellationRequested && visits + cached.visits <= 256 && work + cached.work <= 200_000 && depth + cached.depth <= 40
+      && !cached.value.declarations.some((item) => trail.has(item.index.uri + ':' + item.symbol.range.start))) {
+      visits += cached.visits; work += cached.work;
+      for (const frame of frames) frame.maximum = Math.max(frame.maximum, depth + cached.depth);
+      return cached.value;
+    }
+    const beforeVisits = visits, beforeWork = work, imports = links.length;
+    const frame = { start: depth, maximum: depth }; frames.push(frame);
+    try {
+      const value = await computeValue(declaration, context, trail, depth);
+      if (value.complete && !declaration.uncertain && !request.cancellation.isCancellationRequested && links.length === imports) {
+        const weight = value.text.length + value.declarations.length * 32;
+        memoWeight += weight - (memo.get(key)?.weight ?? 0);
+        memo.set(key, { value, visits: visits - beforeVisits, work: work - beforeWork, depth: frame.maximum - frame.start, weight });
+        while (memo.size > 128 || memoWeight > 500_000) {
+          const oldest = memo.keys().next().value!; memoWeight -= memo.get(oldest)!.weight; memo.delete(oldest);
+        }
+      }
+      return value;
+    } finally { frames.pop(); }
+  }
+
+  /** 变量初始化固定在声明之前；混入局部变量额外使用调用时的全局环境。 */
+  async function computeValue(declaration: StyleDeclaration, context: MixinContext | undefined, trail: ReadonlySet<string>, depth: number): Promise<PreviewValue> {
     const { symbol, index: source, value } = declaration;
     const raw = value ? source.text.slice(value.start, value.end) : source.text.slice(symbol.range.start, symbol.range.end);
     if (declaration.uncertain) return unresolved(source.text.slice(symbol.range.start, symbol.range.end));
@@ -213,7 +249,7 @@ export async function provideStyleHover(reader: WorkspaceReader, request: Langua
       if (parents.length !== 1 || globalSource.uri === index!.uri) break;
       globalSource = parents[0]!.from;
     }
-    const context: MixinContext = { declaration, bindings, globalSource, globalOffset: globalSource.uri === index!.uri && !direct ? request.offset : globalSource.text.length };
+    const context: MixinContext = { declaration, bindings, globalSource, globalOffset: globalSource.uri === index!.uri && !direct ? request.offset : globalSource.text.length, bindingVersion: 0 };
     const call = argumentsIn(index!.tokens, tokenAt(index!.tokens, reference!.range.end));
     const supplied = direct ? [] : call?.ranges ?? [];
     const positional: PreviewValue[] = [], keywords = new Map<string, PreviewValue>();
@@ -234,7 +270,7 @@ export async function provideStyleHover(reader: WorkspaceReader, request: Langua
         const first = declaration.index.tokens[at + 2];
         if (first) value = await expand(declaration.index, { start: first.start, end: range.end }, declaration.full.start - 1, context, new Set(), 0);
       }
-      if (value) bindings.set(name, value);
+      if (value) { bindings.set(name, value); context.bindingVersion++; }
     }
     return context;
   }
