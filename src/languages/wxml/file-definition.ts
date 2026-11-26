@@ -33,13 +33,27 @@ export async function templateFileDiagnostics(request: LanguageRequest, reader: 
     },
   };
   const result: Diagnostic[] = [];
+  const candidates = new Map<string, readonly string[]>();
   if (references.length > 2000) reader.navigation?.record({ code: 'budget', message: '模板资源超过两千处检查上限，未完成全部路径检查。', uri: request.document.uri });
-  for (const item of references.slice(0, 2000)) {
+  const limit = Math.min(2000, references.length);
+  for (let start = 0; start < limit; start += 64) {
     if (request.cancellation.isCancellationRequested) return [];
-    const definitions = item.reference ? await resolveReference(request, snapshot, item, files) : [];
-    if (request.cancellation.isCancellationRequested) return [];
-    if (!definitions.length) result.push({ range: item.range, severity: 'warning', code: 'template-resource', message: item.reference
-      ? `未找到模板或 WXS 资源 ${item.reference}，请检查路径或源码映射。` : '模板或 WXS 的 src 路径不能为空。' });
+    const batch = references.slice(start, Math.min(start + 64, limit));
+    // 同一文档的路径映射只依赖 src；具体扩展名和诊断位置仍按每处标签核对。
+    if (files?.candidatesBatch) {
+      const pending = [...new Set(batch.map((item) => item.reference))].filter((path) => path && !candidates.has(path));
+      if (pending.length) {
+        const groups = await files.candidatesBatch(pending.map((reference) => ({ reference, from: request.document.uri })), 'component');
+        pending.forEach((path, index) => { if (groups[index]) candidates.set(path, groups[index]); });
+      }
+    }
+    for (const item of batch) {
+      if (request.cancellation.isCancellationRequested) return [];
+      const definitions = item.reference ? await resolveReference(request, snapshot, item, files, candidates) : [];
+      if (request.cancellation.isCancellationRequested) return [];
+      if (!definitions.length) result.push({ range: item.range, severity: 'warning', code: 'template-resource', message: item.reference
+        ? `未找到模板或 WXS 资源 ${item.reference}，请检查路径或源码映射。` : '模板或 WXS 的 src 路径不能为空。' });
+    }
   }
   return result;
 }
@@ -101,15 +115,17 @@ function templateDeclarations(uri: string, document: WorkspaceText, name: string
 }
 
 /** 跳转与诊断共享同一候选遍历，目录入口、别名及源码映射不能产生两套结果。 */
-async function resolveReference(request: LanguageRequest, reader: WorkspaceReader, item: FileReference, files: ProjectFileResolver | undefined): Promise<readonly Definition[]> {
+async function resolveReference(request: LanguageRequest, reader: WorkspaceReader, item: FileReference, files: ProjectFileResolver | undefined, cachedCandidates?: Map<string, readonly string[]>): Promise<readonly Definition[]> {
   const { reference, range } = item;
   if (!reference) return [];
   if (reference.includes('{{')) { reader.navigation?.record({ code: 'dynamic', message: '模板或 WXS 的 src 包含运行时表达式，无法静态确定文件。', uri: request.document.uri }); return []; }
   if (/^(?:plugin|dynamicLib|https?|data):|^\/\//i.test(reference)) { reader.navigation?.record({ code: 'unsupported', message: '外部 src 地址不属于本地源码导航。', uri: request.document.uri }); return []; }
-  const candidates = [...await files?.candidates(reference, request.document.uri, 'component') ?? []];
-  try { candidates.push(new URL(reference, request.document.uri).href); } catch { return []; }
+  const candidates = cachedCandidates?.get(reference) ?? await files?.candidates(reference, request.document.uri, 'component') ?? [];
+  cachedCandidates?.set(reference, candidates);
+  const targets = new Set(candidates);
+  try { targets.add(new URL(reference, request.document.uri).href); } catch { return []; }
   const extension = item.extensions[0]!;
-  for (const uri of [...new Set(candidates)]) for (const target of uri.endsWith(extension) ? [uri] : [uri + extension, uri + '/index' + extension]) {
+  for (const uri of targets) for (const target of uri.endsWith(extension) ? [uri] : [uri + extension, uri + '/index' + extension]) {
     if (request.cancellation.isCancellationRequested) return [];
     const document = await reader.read(target);
     if (document) return [{ uri: target, range: { start: 0, end: 0 }, originRange: range, ...(document.version !== undefined ? { version: document.version } : {}) }];

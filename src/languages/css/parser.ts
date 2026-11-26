@@ -1,6 +1,6 @@
 import type { TextRange, WorkspaceText } from '../../api';
 import { createParseCache } from '../../core/parse-cache';
-import { tokenize } from './lexer';
+import { tokenAt, tokenize } from './lexer';
 import { dialectOf } from './uri';
 import type { Dialect, ImportEdge, Scope, StyleIndex, StyleSymbol, SymbolKind, SymbolReference, Token } from './types';
 
@@ -177,8 +177,15 @@ function parseStyleSyntax(text: string, dialect: Dialect): StyleSyntax {
   return { tokens, symbols, imports: edges, selectors: selectorRanges };
 }
 
+/** 两个词元交界处仍优先选左侧单词，保留完整选区末尾的导航。 */
+function wordAt(tokens: readonly Token[], offset: number): number {
+  const at = tokenAt(tokens, offset), previous = tokens[at - 1], next = tokens[at];
+  if (previous?.kind === 'word' && previous.end >= offset) return at - 1;
+  return next?.kind === 'word' && next.start === offset ? at : -1;
+}
+
 /** 将光标位置识别为真实代码引用，字符串和注释不产生伪跳转。 */
-export function referenceAt(index: StyleIndex, offset: number, at = index.tokens.findIndex((token) => token.kind === 'word' && offset >= token.start && offset <= token.end)): SymbolReference | undefined {
+export function referenceAt(index: StyleIndex, offset: number, at = wordAt(index.tokens, offset)): SymbolReference | undefined {
   const token = index.tokens[at];
   if (!token) return undefined;
   const before = index.tokens[at - 1];

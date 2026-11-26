@@ -27,6 +27,8 @@ interface ScopeSnapshot {
 }
 /** 批次释放时同步释放绑定与模板传参，不跨草稿保存作用域。 */
 const scopeContexts = new WeakMap<object, Map<ts.Program, Map<string, ScopeSnapshot>>>();
+/** 没有模板绑定或传参时，所有查询可以使用同一份只读空索引。 */
+const emptyDefinitions: ReadonlyMap<string, Omit<Definition, 'originRange'>> = new Map();
 
 /** 确定光标引用；data 字段名导航到绑定表达式，其余对象键及普通字符串跳过。 */
 export function reference(source: ts.SourceFile, offset: number, objectLiteral = false): { node: ts.Node; token: ts.Node } | undefined {
@@ -83,18 +85,21 @@ export async function queryContext(project: ScriptProject, request: LanguageRequ
   const values = new Values(program.program.getTypeChecker(), () => project.cancelled, (name, from) => project.module(name, from), project.adapters);
   const cached = pageContexts.get(program.program);
   const reusable = cached?.entry === program.entry ? cached : undefined;
-  let roots = new SnapshotMap<string, Value[]>();
-  if (reusable) roots.inherit(reusable.roots);
   const registrations = reusable?.registrations ?? values.registration(program.entry);
-  if (!reusable) {
+  let pageRoots = reusable?.roots;
+  if (!pageRoots) {
+    const roots = new Map<string, Value[]>();
     for (const registration of registrations) {
       for (const [name, items] of values.context(registration)) roots.set(name, [...(roots.get(name) ?? []), ...items]);
     }
-    if (!project.cancelled && !values.exhausted && roots.size <= 4096) pageContexts.set(program.program, { entry: program.entry, roots: new Map(roots), registrations });
+    pageRoots = roots;
+    if (!project.cancelled && !values.exhausted && roots.size <= 4096) pageContexts.set(program.program, { entry: program.entry, roots, registrations });
   }
-  let localDefinitions: ReadonlyMap<string, Omit<Definition, 'originRange'>> = new Map();
-  let dataReferences: ReadonlyMap<string, Omit<Definition, 'originRange'>> = new Map();
-  const scoped = request.analysisScope && steps.some((step) => step.bindings.length || step.data);
+  const hasBindings = steps.some((step) => step.bindings.length || step.data);
+  const modules = expression.event ? undefined : expression.modules;
+  if (!hasBindings && !modules?.length) return { values, roots: pageRoots, localDefinitions: emptyDefinitions, dataReferences: emptyDefinitions, registrations, program };
+  let localDefinitions = emptyDefinitions, dataReferences = emptyDefinitions;
+  const scoped = request.analysisScope && hasBindings;
   const key = scoped ? JSON.stringify([program.entry.fileName, steps]) : '';
   let cache: Map<string, ScopeSnapshot> | undefined;
   if (scoped && key.length <= 16000) {
@@ -105,10 +110,12 @@ export async function queryContext(project: ScriptProject, request: LanguageRequ
     while (batch.size > 16) batch.delete(batch.keys().next().value!);
   }
   const cachedScope = cache?.get(key);
+  let scopedRoots = pageRoots;
   if (cachedScope && values.reuseSteps(cachedScope.steps)) {
-    roots = new SnapshotMap(); roots.inherit(cachedScope.roots);
+    scopedRoots = cachedScope.roots;
     localDefinitions = cachedScope.localDefinitions; dataReferences = cachedScope.dataReferences;
-  } else {
+  } else if (hasBindings) {
+    const roots = new SnapshotMap<string, Value[]>(); roots.inherit(pageRoots);
     const definitions = new Map<string, Omit<Definition, 'originRange'>>(), references = new Map<string, Omit<Definition, 'originRange'>>();
     const before = values.resolutionSteps;
     for (const scope of steps) {
@@ -131,17 +138,19 @@ export async function queryContext(project: ScriptProject, request: LanguageRequ
         for (const [name, reference] of next.references) references.set(name, reference);
       }
     }
-    localDefinitions = definitions; dataReferences = references;
+    scopedRoots = roots; localDefinitions = definitions; dataReferences = references;
     if (cache && roots.size <= 4096 && !project.exhausted && !values.exhausted && !project.cancelled) {
       cache.set(key, { roots, localDefinitions, dataReferences, steps: values.resolutionSteps - before });
       while (cache.size > 64 || [...cache.keys()].reduce((sum, value) => sum + value.length, 0) > 128000) cache.delete(cache.keys().next().value!);
     }
   }
   // WXS 模块属于当前表达式，不能写回批次共享的作用域底图。
-  const scopedRoots = roots; roots = new SnapshotMap(); roots.inherit(scopedRoots);
-  // WXS 成员由独立模块解析，页面名称检查只需承认此词法模块作用域。
-  if (!expression.event) for (const module of expression.modules ?? []) roots.set(module.name, [{ ...values.value(program.entry), type: values.checker.getAnyType() }]);
-  return { values, roots, localDefinitions, dataReferences, registrations, program };
+  if (modules?.length) {
+    const roots = new SnapshotMap<string, Value[]>(); roots.inherit(scopedRoots);
+    for (const module of modules) roots.set(module.name, [{ ...values.value(program.entry), type: values.checker.getAnyType() }]);
+    scopedRoots = roots;
+  }
+  return { values, roots: scopedRoots, localDefinitions, dataReferences, registrations, program };
 }
 
 /** 在一次请求内组合项目上下文、模板局部绑定和原始声明位置。 */

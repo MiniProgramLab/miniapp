@@ -17,6 +17,14 @@ interface ProjectPaths {
 
 /** 配置文本在同一宿主内按修订复用，阴性探测与源码映射也受同一校验。 */
 const configTexts = new WeakMap<NonNullable<WorkspaceReader['revision']>, { readonly entries: Map<string, { readonly revision: string; readonly text: string | undefined }>; weight: number }>();
+/** 项目范围、配置草稿和缺失路径共同决定入口的构建规则。 */
+interface CachedProfile {
+  paths: ProjectPaths;
+  documents: ReadonlyMap<string, string | undefined>;
+  dependencies: readonly import('../api').WorkspaceDependency[];
+  bytes: number;
+}
+const profiles = new WeakMap<NonNullable<WorkspaceReader['revision']>, Map<string, CachedProfile>>();
 
 /** 在同一 URI 主机上构造路径，空格和中文只编码一次。 */
 function uriAt(base: string, pathname: string): string {
@@ -38,11 +46,12 @@ class ProjectResolver implements ProjectFileResolver {
   private profile: Promise<ProjectPaths> | undefined;
   private profileDependencies: readonly import('../api').WorkspaceDependency[] = [];
   private bytes = 0;
+  private limited = false;
 
   /** 本地配置依赖共用缓存和预算，循环导入不会重复读取。 */
   private async configDependencies(filename: string, text: string, files = new Map<string, string>()): Promise<ReadonlyMap<string, string>> {
     if (files.has(filename)) return files;
-    if (files.size >= 32) { this.reader.navigation?.record({ code: 'budget', message: '配置导入链达到三十二份文件上限，后续构建规则未解析。', uri: uriAt(this.entry, filename) }); return files; }
+    if (files.size >= 32) { this.limited = true; this.reader.navigation?.record({ code: 'budget', message: '配置导入链达到三十二份文件上限，后续构建规则未解析。', uri: uriAt(this.entry, filename) }); return files; }
     files.set(filename, text);
     const source = buildConfigSource(text, filename);
     const modules = new Set<string>();
@@ -78,7 +87,7 @@ class ProjectResolver implements ProjectFileResolver {
     if (this.cancellation?.isCancellationRequested) return undefined;
     this.reader.revision?.(uri);
     if (!this.documents.has(uri)) {
-      if (this.documents.size >= 256) { this.reader.navigation?.record({ code: 'budget', message: '配置及包入口探测达到二百五十六份文件上限，路径候选可能不完整。' }); return undefined; }
+      if (this.documents.size >= 256) { this.limited = true; this.reader.navigation?.record({ code: 'budget', message: '配置及包入口探测达到二百五十六份文件上限，路径候选可能不完整。' }); return undefined; }
       const revision = this.reader.revision;
       const own = revision?.(uri);
       if (own !== undefined) this.revisions.set(uri, own);
@@ -87,7 +96,7 @@ class ProjectResolver implements ProjectFileResolver {
       this.documents.set(uri, (async () => {
         const text = cached?.revision === own && cached ? cached.text : (await this.reader.read(uri))?.text;
         if (this.cancellation?.isCancellationRequested) return undefined;
-        if ((text?.length ?? 0) > 1_000_000 || this.bytes + (text?.length ?? 0) > 4_000_000) { this.reader.navigation?.record({ code: 'budget', message: '配置文本超过单文件或总量上限，未继续解析该配置。', uri }); return undefined; }
+        if ((text?.length ?? 0) > 1_000_000 || this.bytes + (text?.length ?? 0) > 4_000_000) { this.limited = true; this.reader.navigation?.record({ code: 'budget', message: '配置文本超过单文件或总量上限，未继续解析该配置。', uri }); return undefined; }
         this.bytes += text?.length ?? 0;
         if (revision && own !== undefined && revision(uri) === own) {
           const state = configTexts.get(revision) ?? { entries: new Map(), weight: 0 };
@@ -107,7 +116,40 @@ class ProjectResolver implements ProjectFileResolver {
 
   /** 配置只发现一次，后续模块重播其实际配置依赖。 */
   private paths(): Promise<ProjectPaths> {
-    return this.profile ??= this.discover().then((profile) => { this.profileDependencies = this.dependencies; return profile; });
+    return this.profile ??= this.loadPaths().then((profile) => { this.profileDependencies = this.dependencies; return profile; });
+  }
+
+  /** 重播完整配置快照及预算，包入口和 source map 仍按各自引用读取。 */
+  private async loadPaths(): Promise<ProjectPaths> {
+    const revision = this.reader.revision;
+    if (!revision || !this.reader.capture || this.reader.navigation?.active) return this.discover();
+    const key = JSON.stringify([this.reader.root(this.entry), this.entry]);
+    const cache = profiles.get(revision) ?? new Map<string, CachedProfile>();
+    profiles.set(revision, cache);
+    const cached = cache.get(key);
+    if (cached && cached.dependencies.every((item) => revision(item.uri) === item.revision)) {
+      for (const item of cached.dependencies) this.revisions.set(item.uri, item.revision);
+      for (const [uri, text] of cached.documents) this.documents.set(uri, Promise.resolve(text));
+      this.bytes = cached.bytes;
+      cache.delete(key); cache.set(key, cached);
+      return cached.paths;
+    }
+    const result = await this.reader.capture(() => this.discover());
+    let stable = true;
+    for (const item of result.dependencies) {
+      const first = this.revisions.get(item.uri);
+      if (first === undefined) this.revisions.set(item.uri, item.revision);
+      else if (first !== item.revision) stable = false;
+    }
+    if (!stable || this.limited || this.revisions.size > 4096 || this.cancellation?.isCancellationRequested) return result.value;
+    // 缓存纯文本；已完成的读取 Promise 可能仍引用原请求的异步上下文。
+    const documents = new Map(await Promise.all([...this.documents].map(async ([uri, text]) => [uri, await text] as const)));
+    const dependencies = this.dependencies;
+    if (!this.cancellation?.isCancellationRequested && dependencies.every((item) => revision(item.uri) === item.revision)) {
+      cache.delete(key); cache.set(key, { paths: result.value, documents, dependencies, bytes: this.bytes });
+      while (cache.size > 32 || [...cache.values()].reduce((size, item) => size + item.bytes, 0) > 4_000_000) cache.delete(cache.keys().next().value!);
+    }
+    return result.value;
   }
 
   /** 解析链独立记录包探测，避免并发导入互相扩大失效范围。 */

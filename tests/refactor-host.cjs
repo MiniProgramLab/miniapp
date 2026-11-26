@@ -62,8 +62,17 @@ exports.run = async function run() {
     assert.equal(document.getText(), text, '放弃预览不能修改源码');
     const dependency = path.join(directory, 'dependency.wxml'), dependentUri = vscode.Uri.file(path.join(directory, 'dependent.wxml'));
     const dependentText = '<include src="./dependency.wxml"/>';
-    await fs.writeFile(dependency, '<text>{{caption}}</text>');
-    await fs.writeFile(dependentUri.fsPath, dependentText);
+    // 等编辑器送达建档通知，再单独验证依赖内容变化触发的预览失效。
+    const watcher = vscode.workspace.createFileSystemWatcher('**/{dependency,dependent}.wxml');
+    const pendingCreates = new Set([dependency, dependentUri.fsPath]);
+    try {
+      watcher.onDidCreate((uri) => pendingCreates.delete(uri.fsPath));
+      await fs.writeFile(dependency, '<text>{{caption}}</text>');
+      await fs.writeFile(dependentUri.fsPath, dependentText);
+      const deadline = Date.now() + 6000;
+      while (pendingCreates.size && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(pendingCreates.size, 0, '编辑器应先收到两份预览文件的创建事件');
+    } finally { watcher.dispose(); }
     const dependent = await vscode.workspace.openTextDocument(dependentUri);
     command = await action(dependentUri, new vscode.Range(dependent.positionAt(0), dependent.positionAt(dependentText.length)));
     pending = vscode.commands.executeCommand(command.command, ...command.arguments, 'dependency-copy');

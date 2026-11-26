@@ -101,7 +101,8 @@
         "WorkspaceDependency",
         "WorkspaceDirectoryEntry",
         "WorkspacePathSnapshot",
-        "WorkspaceReader"
+        "WorkspaceReader",
+        "WorkspaceText"
       ],
       "features": [],
       "resources": []
@@ -551,6 +552,7 @@
         "TextEdit",
         "TextRange",
         "WorkspaceDependency",
+        "WorkspacePathSnapshot",
         "WorkspaceReader",
         "WorkspaceText"
       ],

@@ -12,7 +12,7 @@ import { createRenameFeatures } from '../src/languages/wxml/rename';
 import { createComponentResolver } from '../src/languages/wxml/components';
 import { templateExpressions } from '../src/languages/wxml/expression';
 import { createTemplateResolver, componentContexts } from '../src/languages/wxml/template-project';
-import { templateDiagnostics } from '../src/languages/wxml/checks';
+import { nameDiagnosticBatchSize, templateDiagnostics } from '../src/languages/wxml/checks';
 import { createCssModule } from '../src/languages/css';
 import type { ComputeHost } from '../src/adapters/worker/transport';
 import type { ComputeRequest } from '../src/compute-protocol';
@@ -119,7 +119,7 @@ test('线程优先处理交互端口，已取消的各类请求全部结束且�
 test('分批诊断与逐项结果和坐标一致，含模板传参、循环、事件与 WXS', async () => {
   const text = '<wxs module="kit">module.exports.get=function(x){return x}</wxs><template name="row">{{ok}} {{absent}}</template>'
     + '<template is="row" data="{{ok:title}}"/><view wx:for="{{rows}}">{{item.label}} {{kit.get(title)}}</view>'
-    + '<view bindtap="missing">{{typo}}</view>'.repeat(36);
+    + '<view bindtap="missing">{{typo}}</view>'.repeat(68);
   const graph = fixture({ 'page.wxml': text, 'page.ts': "Page({data:{rows:[{label:'一'}],title:'甲'}});" }, true);
   try {
     const request = { ...graph.request('page.wxml', 0), analysisScope: {} };
@@ -127,7 +127,13 @@ test('分批诊断与逐项结果和坐标一致，含模板传参、循环、�
     const expected = await templateDiagnostics(request, { resolve: single.resolve, analyze: single.analyze! });
     assert.ok(expected.some((item) => item.code === 'unknown-handler'));
     assert.ok(expected.some((item) => text.slice(item.range.start, item.range.end) === 'absent'));
-    assert.deepEqual(await templateDiagnostics(request, createTemplateResolver(graph.reader, graph.compute.scripts)), expected);
+    const sizes: number[] = [];
+    const resolver = createTemplateResolver(graph.reader, { ...graph.compute.scripts, diagnoseExpressions(current, expressions) {
+      sizes.push(expressions.length);
+      return graph.compute.scripts.diagnoseExpressions!(current, expressions);
+    } });
+    assert.deepEqual(await templateDiagnostics(request, resolver), expected);
+    assert.ok(sizes.some((size) => size > 32) && sizes.every((size) => size <= nameDiagnosticBatchSize), '普通页名称诊断合并线程往返，具名模板和第二批仍保留原坐标');
     assert.deepEqual(graph.errors, []);
   } finally { graph.compute.dispose(); }
 });
@@ -224,6 +230,25 @@ test('组件与路径计算保留宿主依赖修订，变化后不复用旧类�
     graph.change('card.ts', '\nComponent({properties:{/** 新说明 */title:Number}});');
     const updated = await remote.inspect(graph.request('page.wxml', 9), graph.root + 'card.ts');
     assert.equal(updated!.properties[0]!.type, 'number'); assert.equal(updated!.properties[0]!.definitions[0]!.version, 2);
+    assert.deepEqual(graph.errors, []);
+  } finally { graph.compute.dispose(); }
+});
+
+test('组件诊断查询仅返回选中的类型和事件，线程缓存与完整元数据互不混用', async () => {
+  const graph = fixture({ 'page.wxml': '<card title/>', 'card.ts': `Component({properties:{/** 标题 */title:String,needed:{type:Number,required:true},optional:Boolean},methods:{fire(){
+    this.triggerEvent('change',1);this.triggerEvent('change','文本');this.triggerEvent('ignore',false);
+  }}});` });
+  try {
+    const remote = graph.compute.components(graph.reader), inline = createComponentScriptResolver(graph.reader), request = graph.request('page.wxml', 9);
+    const uri = graph.root + 'card.ts', inspection = { diagnostics: { properties: ['title'], events: ['change'] }, registrations: false };
+    const projected = await remote.inspect(request, uri, false, inspection);
+    assert.deepEqual(projected, await inline.inspect(request, uri, false, inspection));
+    assert.deepEqual(projected?.properties.map(({ name, valueType, required }) => [name, valueType?.kind, required]), [['title', 'string', false], ['needed', undefined, true]]);
+    assert.deepEqual(projected?.events?.map(({ name, details, definitions }) => [name, details.map((detail) => detail.kind), definitions]), [['change', ['number', 'string'], []]]);
+    const full = await remote.inspect(request, uri);
+    assert.match(full?.properties[0]?.description ?? '', /标题/);
+    assert.deepEqual(full?.properties.map(({ name }) => name), ['title', 'needed', 'optional']);
+    assert.deepEqual(full?.events?.map(({ name, definitions }) => [name, definitions.length]), [['change', 2], ['ignore', 1]]);
     assert.deepEqual(graph.errors, []);
   } finally { graph.compute.dispose(); }
 });

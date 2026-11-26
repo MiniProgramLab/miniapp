@@ -9,8 +9,8 @@ import { createProjectFileResolver } from '../src/resolution';
 import { createComponentScriptResolver, createScriptResolver } from '../src/languages/typescript';
 import { ScriptProject } from '../src/languages/typescript/project';
 import { createTemplateResolver } from '../src/languages/wxml';
-import { templateExpressions } from '../src/languages/wxml/expression';
-import { clearTemplateNodeCache, templateLinks, templateNodes } from '../src/languages/wxml/template-document';
+import { bindingsAt, templateExpressions } from '../src/languages/wxml/expression';
+import { attribute, clearTemplateNodeCache, localBindings, ownerAt, templateLinks, templateNodes } from '../src/languages/wxml/template-document';
 import { componentContexts } from '../src/languages/wxml/template-project';
 
 test('首次模板摘要与完整结构保留相同的调用位置、属性和定义边界', () => {
@@ -28,6 +28,42 @@ test('首次模板摘要与完整结构保留相同的调用位置、属性和�
     assert.deepEqual(links, templateNodes(text).filter(({ tag }) => ['template', 'include', 'import'].includes(tag.name)));
   }
   assert.deepEqual(templateLinks(documents[0]!).map((node) => node.tag.name), ['include']);
+});
+
+test('作用域索引在每个光标位置保留模板正文边界、外层循环和错误恢复结果', () => {
+  const documents = [
+    '<view wx:for="{{groups}}" wx:for-item="行"><template name="外" wx:for="{{行.rows}}"><block wx:for="{{item}}"><template name="内">{{item}}</template></block></template>{{行}}</view>',
+    '<template name="{{dynamic}}"><text wx:for="{{items}}"/><template name=""/><template name="open"><text></template>😀</template>',
+    '<template name="outer"><block wx:for="{{xs}}"><template name="inner"></block><wxs>var s="<template name=假>";</wxs><view wx:for="{{ys}}"',
+    '<view wx:for wx:for="{{duplicate}}"><!--<template name="fake">--><![CDATA[{{ignored}}]]><text/>内容</view>',
+  ];
+  for (const text of documents) {
+    const nodes = templateNodes(text), links = templateLinks(text);
+    for (let offset = 0; offset <= text.length; offset++) {
+      const active = nodes.filter((node) => node.tag.start <= offset && offset < node.end);
+      const owner = active.filter((node) => node.tag.name === 'template' && attribute(text, node, 'name') !== undefined && node.tag.end <= offset).at(-1);
+      const expected = bindingsAt(text, active.filter((node) => !owner || node.tag.start >= owner.tag.start).map((node) => node.tag), offset);
+      assert.equal(ownerAt(text, nodes, offset), owner);
+      assert.deepEqual(ownerAt(text, links, offset), owner);
+      assert.deepEqual(localBindings(text, nodes, offset), expected);
+    }
+  }
+});
+
+test('同层表达式复用循环绑定，集合、兄弟循环和未保存草稿保持各自的声明位置', () => {
+  const text = '<view wx:for="{{groups}}" wx:for-item="row"><text title="{{attr}}" wx:for="{{row.items}}" wx:for-item="row" bindtap="tap">{{body}}</text>{{after}}<text wx:for="{{others}}" wx:for-item="row">{{sibling}}</text></view>{{outside}}';
+  const expressions = templateExpressions(text);
+  const fields = (name: string) => expressions.find((item) => item.text === name)!.bindings;
+  assert.deepEqual(fields('groups'), []);
+  assert.deepEqual(fields('row.items').map((item) => item.name), ['row', 'index']);
+  assert.equal(fields('row.items'), fields('after'));
+  assert.equal(fields('attr'), fields('tap'));
+  assert.equal(fields('tap'), fields('body'));
+  assert.deepEqual(fields('body').map((item) => item.collection), ['groups', undefined, 'row.items', undefined]);
+  assert.notDeepEqual(fields('body'), fields('sibling'));
+  assert.deepEqual(fields('outside'), []);
+  const moved = templateExpressions('\n' + text).find((item) => item.text === 'body')!;
+  assert.deepEqual(moved.bindings.map((item) => item.range.start), fields('body').map((item) => item.range.start + 1));
 });
 
 /** 读取、修订及依赖追踪与宿主一致，保留可核对的源码版本。 */

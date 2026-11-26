@@ -3,6 +3,17 @@ import type { Dialect, Token } from './types';
 /** 样式标识符的常用字符，支持中文等非 ASCII 名称。 */
 const nameCharacter = /[\w\-\u0080-\uffff]/;
 
+/** 二分定位复用词元，避免每个变量引用都从文件开头扫描。 */
+export function tokenAt(tokens: readonly Token[], offset: number): number {
+  let low = 0, high = tokens.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (tokens[middle]!.start < offset) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** 保留字符串和符号位置，跳过注释以及无法静态计算的插值。 */
 export function tokenize(text: string, dialect: Dialect): Token[] {
   const tokens: Token[] = [];

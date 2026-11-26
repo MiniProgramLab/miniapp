@@ -13,8 +13,13 @@ export class SnapshotMap<K, V> implements ReadonlyMap<K, V> {
   get(key: K): V | undefined { return this.own.has(key) ? this.own.get(key) : this.base.get(key); }
   /** 查询不会物化整份集合。 */
   has(key: K): boolean { return this.own.has(key) || this.base.has(key); }
-  /** 仅统计不属于底图的新增项。 */
-  get size(): number { let size = this.base.size; for (const key of this.own.keys()) if (!this.base.has(key)) size++; return size; }
+  /** 空底图直接使用本地计数，有继承项时排除覆盖的键。 */
+  get size(): number {
+    let size = this.base.size;
+    if (size === 0) return this.own.size;
+    for (const key of this.own.keys()) if (!this.base.has(key)) size++;
+    return size;
+  }
   /** 覆盖已有键时保留底图顺序，新键按请求插入顺序输出。 */
   *entries(): MapIterator<[K, V]> {
     for (const [key, value] of this.base) yield [key, this.own.has(key) ? this.own.get(key)! : value];

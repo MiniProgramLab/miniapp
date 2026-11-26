@@ -1,10 +1,10 @@
 import { ambientIndex } from './ambient-index';
 import type { AmbientIndex } from './ambient-index';
 import ts from 'typescript';
-import { programSource } from './parsed-source';
+import { programSource, scanSourceImports } from './parsed-source';
 import { SnapshotMap } from './snapshot-map';
 import { SemanticQueryCache } from './semantic-cache';
-import type { Cancellation, LanguageRequest, ProjectFileResolver, ScriptAdapter, WorkspaceDependency, WorkspaceReader, WorkspaceText } from '../../api';
+import type { Cancellation, LanguageRequest, ProjectFileResolver, ScriptAdapter, WorkspaceDependency, WorkspacePathSnapshot, WorkspaceReader, WorkspaceText } from '../../api';
 
 /** 脚本预算由公共计算契约描述，保留现有模块类型名称。 */
 export type ScriptOptions = import('../../api/compute').ScriptSettings;
@@ -41,6 +41,8 @@ function moduleReference(target: string, from: string): string {
 /** 图缓存保留完整性标记，取消或读取期间变化的结果不进入缓存。 */
 interface CachedProject {
   readonly key: string;
+  /** 完整页面图可保留给随后发生的模板编辑与语义查询。 */
+  readonly page: string | undefined;
   readonly input: string | undefined;
   documents: ReadonlyMap<string, WorkspaceText | undefined>;
   readonly sources: ReadonlyMap<string, ts.SourceFile>;
@@ -59,6 +61,34 @@ interface QueryState { cache?: SemanticQueryCache; previous?: SemanticQueryCache
 
 /** 最多保留八份图、两千四百万字符，容纳大型页面并限制常驻内存。 */
 const projectCaches = new WeakMap<NonNullable<WorkspaceReader['revision']>, CachedProject[]>();
+const projectCacheLimit = 8, projectCacheBudget = 24_000_000;
+
+/** 优先保留最近两个不同页面的完整脚本图，剩余空间继续按访问顺序淘汰。 */
+function rememberProject(revision: NonNullable<WorkspaceReader['revision']>, project: CachedProject): void {
+  const entries = (projectCaches.get(revision) ?? []).filter((item) => item.key !== project.key);
+  entries.push(project);
+  const protectedProjects = new Set<CachedProject>();
+  const pages = new Set<string>();
+  let reserved = 0;
+  for (let index = entries.length - 1; index >= 0 && pages.size < 2; index--) {
+    const entry = entries[index]!;
+    if (!entry.page || pages.has(entry.page)) continue;
+    if (reserved + entry.weight > projectCacheBudget) break;
+    pages.add(entry.page);
+    protectedProjects.add(entry);
+    reserved += entry.weight;
+  }
+  // 新进入的图若无法与已保留的页面共存，跳过缓存以免挤掉其他仍可复用的图。
+  if (!protectedProjects.has(project) && reserved + project.weight > projectCacheBudget) return;
+  let weight = entries.reduce((total, item) => total + item.weight, 0);
+  while (entries.length > projectCacheLimit || weight > projectCacheBudget) {
+    const oldest = entries.findIndex((item) => !protectedProjects.has(item));
+    weight -= entries[oldest]!.weight;
+    entries.splice(oldest, 1);
+  }
+  projectCaches.set(revision, entries);
+}
+
 /** 合并后的配置按目录和实际配置依赖共享，正文编辑不重复探测配置。 */
 const configurationCaches = new WeakMap<NonNullable<WorkspaceReader['revision']>, Map<string, { options: ts.CompilerOptions; roots: readonly string[] | undefined; dependencies: ReadonlyMap<string, string> }>>();
 
@@ -71,9 +101,19 @@ interface CachedModule {
   readonly module: ts.ResolvedModuleFull | undefined;
   readonly mapped: boolean;
   readonly ambient: readonly string[];
+  readonly configuration: ReadonlyMap<string, string>;
+  /** 文件、目录和阴性路径中本模块边独有的修订。 */
   readonly dependencies: ReadonlyMap<string, string>;
 }
 const moduleCaches = new WeakMap<NonNullable<WorkspaceReader['revision']>, { entries: Map<string, CachedModule>; dependencies: number }>();
+/** 同一份编译选项服务整张图，配置替换后按新快照生成缓存键。 */
+const moduleOptionKeys = new WeakMap<ts.CompilerOptions, string>();
+
+/** 修订核验沿用原条目顺序，避免为每次模块查询展开配置快照。 */
+function currentRevisions(dependencies: ReadonlyMap<string, string>, revision: NonNullable<WorkspaceReader['revision']>): boolean {
+  for (const [uri, version] of dependencies) if (revision(uri) !== version) return false;
+  return true;
+}
 
 /** 导入元数据与类型绑定无关，可在不同页面之间按原文复用。 */
 interface CachedImports { readonly text: string; readonly info: ts.PreProcessedFileInfo; readonly weight: number }
@@ -87,7 +127,7 @@ function preprocess(source: ts.SourceFile, revision: WorkspaceReader['revision']
     state!.entries.delete(source.fileName); state!.entries.set(source.fileName, cached);
     return cached.info;
   }
-  const info = ts.preProcessFile(source.text, true, true);
+  const info = scanSourceImports(source);
   if (revision) {
     const references = [...info.importedFiles, ...info.referencedFiles, ...info.typeReferenceDirectives, ...info.libReferenceDirectives];
     const weight = source.text.length + references.reduce((size, item) => size + item.fileName.length + 48, 0);
@@ -140,7 +180,7 @@ export class ScriptProject {
   private declarationRoots: readonly string[] | undefined;
   private readonly revisions = new Map<string, string>();
   private readonly observations = new Set<Map<string, string>>();
-  private configRevisions = new Map<string, string>();
+  private configRevisions: ReadonlyMap<string, string> = new Map();
   /** 重命名必须知道引用图是否完整，不能静默提交部分编辑。 */
   exhausted = false;
 
@@ -230,26 +270,30 @@ export class ScriptProject {
   private async read(uri: string): Promise<WorkspaceText | undefined> {
     uri = canonical(uri);
     if (this.cancelled) return undefined;
-    this.observe(uri);
+    const revision = this.observe(uri);
     if (this.documents.has(uri)) return this.documents.get(uri);
     const pending = this.reading.get(uri);
     if (pending) return pending;
-    if (this.reader.revision) this.revisions.set(uri, this.reader.revision(uri));
+    if (revision !== undefined) this.revisions.set(uri, revision);
     if (this.documents.size + this.reading.size >= this.maxFiles * 24 + 128) { this.exhausted = true; return undefined; }
     const promise = (async () => {
       const value = await this.reader.read(uri);
       if (this.cancelled) return undefined;
-      if (!value || value.text.length > 2_000_000 || this.bytes + value.text.length > 16_000_000) {
-        if (value) this.exhausted = true;
-        this.documents.set(uri, undefined);
-        return undefined;
-      }
-      this.bytes += value.text.length;
-      this.documents.set(uri, value);
-      return value;
+      return this.storeDocument(uri, value);
     })().finally(() => this.reading.delete(uri));
     this.reading.set(uri, promise);
     return promise;
+  }
+
+  /** 同步复用与异步读取共用文件和总文本预算。 */
+  private storeDocument(uri: string, value: WorkspaceText | undefined): WorkspaceText | undefined {
+    if (value && (value.text.length > 2_000_000 || this.bytes + value.text.length > 16_000_000)) {
+      this.exhausted = true;
+      value = undefined;
+    }
+    this.bytes += value?.text.length ?? 0;
+    this.documents.set(uri, value);
+    return value;
   }
 
   /** 同步宿主仅访问内存，未知路径交由下一轮异步探测。 */
@@ -257,20 +301,27 @@ export class ScriptProject {
     uri = canonical(uri);
     if (!this.documents.has(uri)) {
       const known = this.lookup(uri);
-      if (known === 'missing' || known === 'directory') return undefined;
-      if (pending.size + this.documents.size + this.reading.size < this.maxFiles * 24 + 128) pending.add(uri);
-      else this.exhausted = true;
+      if (known?.kind === 'missing' || known?.kind === 'directory') return undefined;
+      if (pending.size + this.documents.size + this.reading.size < this.maxFiles * 24 + 128) {
+        // 只有更高优先级的文件均已确认时才直接纳入正文，保留原候选及预算顺序。
+        if (known?.document && !pending.size && !this.reading.has(uri)) {
+          const revision = this.observe(uri);
+          if (revision !== undefined) this.revisions.set(uri, revision);
+          return this.storeDocument(uri, known.document)?.text;
+        }
+        pending.add(uri);
+      } else this.exhausted = true;
     } else this.observe(uri);
     return this.documents.get(uri)?.text;
   }
 
   /** 同步路径结论仍登记全部原始依赖，结构变化后必须重建引用图。 */
-  private lookup(uri: string): import('../../api').WorkspacePathSnapshot['kind'] | undefined {
+  private lookup(uri: string): WorkspacePathSnapshot | undefined {
     const snapshot = this.pathSnapshots.get(uri) ?? this.reader.lookup?.(uri);
     if (!snapshot) return undefined;
     if (this.pathSnapshots.size < this.maxFiles * 24 + 128) this.pathSnapshots.set(uri, snapshot);
     for (const item of snapshot.dependencies) { if (!this.revisions.has(item.uri)) this.revisions.set(item.uri, item.revision); this.observe(item.uri); }
-    return snapshot.kind;
+    return snapshot;
   }
 
   /** 未知目录先等待异步探测，重试时才允许官方解析器搜索其中的文件。 */
@@ -281,7 +332,7 @@ export class ScriptProject {
     if (known !== undefined) { this.observe(uri); return known; }
     if (this.directories.size + pending.size + this.readingDirectories.size >= this.maxFiles * 8 + 128) { this.exhausted = true; return false; }
     const snapshot = this.lookup(uri);
-    if (snapshot) { const exists = snapshot === 'directory'; this.directories.set(uri, exists); return exists; }
+    if (snapshot) { const exists = snapshot.kind === 'directory'; this.directories.set(uri, exists); return exists; }
     pending.add(uri);
     return false;
   }
@@ -294,27 +345,34 @@ export class ScriptProject {
     let result = operation(text, directory);
     for (let round = 0; (files.size || pendingDirectories.size) && round < 32 && !this.cancelled; round++) {
       if (this.request.checkpoint && !await this.request.checkpoint(this.request.cancellation)) break;
-      const directories = [...pendingDirectories].slice(0, 16);
-      pendingDirectories.clear();
-      for (let offset = 0; offset < directories.length; offset += 16) await Promise.all(directories.slice(offset, offset + 16).map(async (uri) => {
-        if (this.cancelled || this.directories.has(uri)) return;
-        this.observe(uri);
-        let reading = this.readingDirectories.get(uri);
-        if (!reading) {
-          if (this.reader.revision) this.revisions.set(uri, this.reader.revision(uri));
-          reading = this.reader.directory!(uri).then((exists) => { this.directories.set(uri, exists); return exists; }).finally(() => this.readingDirectories.delete(uri));
-          this.readingDirectories.set(uri, reading);
-        }
-        await reading;
-      }));
-      // 目录到位后重新探测，只读取本轮仍需要的优先候选。
-      files.clear();
-      result = operation(text, directory);
-      const pending = [...files].slice(0, fileBatch);
-      if (pending.length) fileBatch = Math.min(8, fileBatch * 2);
-      files.clear();
-      await Promise.all(pending.map((uri) => this.read(uri)));
-      result = operation(text, directory);
+      const hadDirectories = pendingDirectories.size > 0;
+      if (hadDirectories) {
+        const directories = [...pendingDirectories].slice(0, 16);
+        pendingDirectories.clear();
+        await Promise.all(directories.map(async (uri) => {
+          if (this.cancelled || this.directories.has(uri)) return;
+          const revision = this.observe(uri);
+          let reading = this.readingDirectories.get(uri);
+          if (!reading) {
+            if (revision !== undefined) this.revisions.set(uri, revision);
+            reading = this.reader.directory!(uri).then((exists) => { this.directories.set(uri, exists); return exists; }).finally(() => this.readingDirectories.delete(uri));
+            this.readingDirectories.set(uri, reading);
+          }
+          await reading;
+        }));
+      }
+      // 目录探测或让出线程期间共享查询读入的候选，都可能改变文件优先级。
+      if (hadDirectories || (this.request.checkpoint && [...files].some((uri) => this.documents.has(uri)))) {
+        files.clear();
+        result = operation(text, directory);
+      }
+      if (files.size) {
+        const pending = [...files].slice(0, fileBatch);
+        files.clear();
+        fileBatch = Math.min(8, fileBatch * 2);
+        await Promise.all(pending.map((uri) => this.read(uri)));
+        result = operation(text, directory);
+      }
     }
     if (files.size || pendingDirectories.size) this.exhausted = true;
     return result;
@@ -326,10 +384,10 @@ export class ScriptProject {
     const key = JSON.stringify([this.root, directory(entry), !!this.settings.preferImplementations]);
     const cache = revision && !this.reader.navigation?.active ? configurationCaches.get(revision) : undefined;
     const previous = cache?.get(key);
-    if (previous && [...previous.dependencies].every(([uri, version]) => revision!(uri) === version)) {
+    if (revision && previous && currentRevisions(previous.dependencies, revision)) {
       this.options = { ...previous.options }; this.declarationRoots = previous.roots;
-      this.configRevisions = new Map(previous.dependencies);
-      for (const [uri, version] of previous.dependencies) { this.revisions.set(uri, version); this.observe(uri); }
+      this.configRevisions = previous.dependencies;
+      for (const [uri, version] of previous.dependencies) { if (!this.revisions.has(uri)) this.revisions.set(uri, version); this.observe(uri); }
       cache!.delete(key); cache!.set(key, previous); return;
     }
     let current = directory(entry);
@@ -375,53 +433,86 @@ export class ScriptProject {
       allowImportingTsExtensions: true, skipLibCheck: true,
       ...(this.settings.preferImplementations ? { noDtsResolution: true, maxNodeModuleJsDepth: 100 } : {}),
     };
-    this.configRevisions = new Map(this.revisions);
-    this.configRevisions.delete(entry); this.configRevisions.delete(this.request.document.uri);
-    if (revision && !this.reader.navigation?.active && !this.cancelled && !this.exhausted && [...this.configRevisions].every(([uri, version]) => revision(uri) === version)) {
+    const dependencies = new Map(this.revisions);
+    dependencies.delete(entry); dependencies.delete(this.request.document.uri);
+    this.configRevisions = dependencies;
+    if (revision && !this.reader.navigation?.active && !this.cancelled && !this.exhausted && currentRevisions(dependencies, revision)) {
       const state = cache ?? new Map();
-      state.delete(key); state.set(key, { options: { ...this.options }, roots: this.declarationRoots, dependencies: new Map(this.configRevisions) });
+      state.delete(key); state.set(key, { options: { ...this.options }, roots: this.declarationRoots, dependencies });
       while (state.size > 32 || [...state.values()].reduce((total, item) => total + item.dependencies.size, 0) > 8192) state.delete(state.keys().next().value!);
       configurationCaches.set(revision, state);
     }
   }
 
   /** 内存探测也登记原始修订，缓存不能漏掉缺失路径和目录结构。 */
-  private observe(uri: string): void {
-    if (this.reader.revision) {
-      const revision = this.revisions.get(uri) ?? this.reader.revision(uri);
-      this.reader.revision(uri);
-      for (const dependencies of this.observations) if (!dependencies.has(uri)) dependencies.set(uri, revision);
+  private observe(uri: string): string | undefined {
+    const current = this.reader.revision?.(uri);
+    if (current === undefined) return undefined;
+    const first = this.revisions.get(uri) ?? current;
+    for (const dependencies of this.observations) if (!dependencies.has(uri)) dependencies.set(uri, first);
+    return first;
+  }
+
+  /** 建图时共享首次观察的修订，发布 Program 前整图复核。独立导航必须当场核验。 */
+  private reuseModuleDependencies(module: CachedModule, building: boolean, revision: NonNullable<WorkspaceReader['revision']>): boolean {
+    // 同一配置已登记到当前图，独立导航或不同配置快照仍需逐项核验并重播。
+    const dependencies = building && module.configuration === this.configRevisions && !this.observations.size
+      ? [module.dependencies] : [module.configuration, module.dependencies];
+    for (const group of dependencies) {
+      for (const [uri, version] of group) {
+        const observed = building ? this.revisions.get(uri) : undefined;
+        if ((observed ?? revision(uri)) !== version) return false;
+      }
     }
+    // 完整命中后再登记，避免失效的旧模块边污染新图。
+    for (const group of dependencies) {
+      for (const [uri, version] of group) {
+        const first = this.revisions.get(uri);
+        if (first === undefined) this.revisions.set(uri, version);
+        for (const scope of this.observations) if (!scope.has(uri)) scope.set(uri, first ?? version);
+      }
+    }
+    return true;
   }
 
   /** 模块缓存只复用路径结论，源码内容仍由当前图重新核对。 */
-  private async resolve(reference: string, from: string, ambient = true): Promise<string | undefined> {
+  private async resolve(reference: string, from: string, mode: 'graph' | 'navigation'): Promise<string | undefined> {
+    const ambient = mode === 'graph';
     const revision = this.reader.revision;
     if (!revision) return this.resolveUncached(reference, from, ambient);
-    const key = JSON.stringify([this.root, this.request.document.uri, from, reference, this.options, ambient, this.mapped.has(from)]);
+    let optionsKey = moduleOptionKeys.get(this.options);
+    if (optionsKey === undefined) {
+      optionsKey = JSON.stringify(this.options);
+      moduleOptionKeys.set(this.options, optionsKey);
+    }
+    const key = optionsKey + '\0' + JSON.stringify([this.root, this.request.document.uri, from, reference, ambient, this.mapped.has(from)]);
     const state = moduleCaches.get(revision) ?? { entries: new Map<string, CachedModule>(), dependencies: 0 };
     moduleCaches.set(revision, state);
     const cached = state.entries.get(key);
-    if (cached && [...cached.dependencies].every(([uri, version]) => revision(uri) === version)) {
-      for (const [uri, version] of cached.dependencies) { if (!this.revisions.has(uri)) this.revisions.set(uri, version); this.observe(uri); }
+    if (cached && this.reuseModuleDependencies(cached, ambient, revision)) {
       if (cached.module) this.resolutions.set(`${from}\0${reference}`, cached.module);
       if (cached.target && cached.mapped) this.mapped.add(cached.target);
       for (const uri of cached.ambient) this.ambientRoots.add(uri);
       state.entries.delete(key); state.entries.set(key, cached);
       return cached.target;
     }
-    const dependencies = new Map(this.configRevisions);
+    const configuration = this.configRevisions;
+    const dependencies = new Map<string, string>();
     if (!this.reader.capture) this.observations.add(dependencies);
     try {
       const result = this.reader.capture ? await this.reader.capture(() => this.resolveUncached(reference, from, ambient)) : { value: await this.resolveUncached(reference, from, ambient), dependencies: [] };
       const target = result.value;
-      for (const item of result.dependencies) if (!dependencies.has(item.uri)) dependencies.set(item.uri, this.revisions.get(item.uri) ?? item.revision);
-      if (!this.cancelled && !this.exhausted && [...dependencies].every(([uri, version]) => revision(uri) === version)) {
-        state.dependencies += dependencies.size - (state.entries.get(key)?.dependencies.size ?? 0);
-        state.entries.delete(key); state.entries.set(key, { target, module: this.resolutions.get(`${from}\0${reference}`), mapped: !!target && this.mapped.has(target), ambient: target && this.ambientRoots.has(target) ? this.ambientModules?.get(reference) ?? [target] : [], dependencies });
+      for (const item of result.dependencies) if (!configuration.has(item.uri) && !dependencies.has(item.uri)) dependencies.set(item.uri, this.revisions.get(item.uri) ?? item.revision);
+      if (!this.reader.capture) for (const uri of configuration.keys()) dependencies.delete(uri);
+      if (!this.cancelled && !this.exhausted && currentRevisions(configuration, revision) && currentRevisions(dependencies, revision)) {
+        const previous = state.entries.get(key);
+        // 继续按每条边的逻辑依赖数计费，原缓存预算和淘汰边界不变。
+        state.dependencies += configuration.size + dependencies.size - (previous ? previous.configuration.size + previous.dependencies.size : 0);
+        state.entries.delete(key); state.entries.set(key, { target, module: this.resolutions.get(`${from}\0${reference}`), mapped: !!target && this.mapped.has(target), ambient: target && this.ambientRoots.has(target) ? this.ambientModules?.get(reference) ?? [target] : [], configuration, dependencies });
         while (state.entries.size > 4096 || state.dependencies > 200_000) {
           const oldest = state.entries.keys().next().value!;
-          state.dependencies -= state.entries.get(oldest)!.dependencies.size; state.entries.delete(oldest);
+          const entry = state.entries.get(oldest)!;
+          state.dependencies -= entry.configuration.size + entry.dependencies.size; state.entries.delete(oldest);
         }
       }
       return target;
@@ -498,7 +589,7 @@ export class ScriptProject {
       await this.configure(from);
       this.navigationConfigured = true;
     }
-    const target = await this.resolve(reference, from, false);
+    const target = await this.resolve(reference, from, 'navigation');
     if (target) this.explain({ code: 'path', message: `沿导入 ${reference} 按需定位模块。`, uri: target });
     return this.exhausted || this.cancelled ? undefined : target;
   }
@@ -525,7 +616,7 @@ export class ScriptProject {
       if (!pending.size && nextDependency < deferred.length) {
         const batch = deferred.slice(nextDependency, nextDependency + 8);
         nextDependency += batch.length;
-        const targets = await Promise.all(batch.map((imported) => this.resolve(imported.reference, imported.from)));
+        const targets = await Promise.all(batch.map((imported) => this.resolve(imported.reference, imported.from, 'graph')));
         for (let index = 0; index < targets.length; index++) if (targets[index]) enqueue(targets[index]!, batch[index]!.depth);
         continue;
       }
@@ -563,7 +654,7 @@ export class ScriptProject {
             deferred.push({ reference, from: current, depth: depth + 1 });
             return undefined;
           }
-          return this.resolve(reference, current);
+          return this.resolve(reference, current, 'graph');
         }));
         for (const target of targets) if (target) enqueue(target, depth + 1);
       }
@@ -636,7 +727,10 @@ export class ScriptProject {
       this.queries = cached.queries;
       this.exhausted = cached.exhausted;
       if (this.exhausted) this.explain({ code: 'budget', message: '缓存脚本图仍受解析预算限制，未将部分结果视为完整上下文。', uri: cached.program.entry.fileName });
-      cache!.splice(cache!.indexOf(cached), 1); cache!.push(cached);
+      // 修订核验可能让出线程，只有仍驻留的条目才更新访问顺序。
+      const entries = projectCaches.get(revision!);
+      const index = entries?.indexOf(cached) ?? -1;
+      if (entries && index >= 0) { entries.splice(index, 1); entries.push(cached); }
       return this.program;
     }
     if (revision && !this.shared && this.documents.size === 1) {
@@ -700,7 +794,7 @@ export class ScriptProject {
       getNewLine: () => '\n',
       resolveModuleNames: (names, from) => names.map((name) => this.resolutions.get(`${from}\0${name}`)),
     };
-    this.options.allowNonTsExtensions = true;
+    this.options = { ...this.options, allowNonTsExtensions: true };
     // TS 中的 require 链也由静态语义读取，所有已加载节点必须属于此 Program，避免检查未绑定的语法树。
     const program = ts.createProgram([...new Set([entry, ...additional, ...this.ambientRoots, ...this.sources.keys()])], this.options, host, cached?.program.program);
     const source = program.getSourceFile(entry);
@@ -712,10 +806,8 @@ export class ScriptProject {
       if (this.sources.has(this.request.document.uri)) this.revisions.set(this.request.document.uri, revision(this.request.document.uri));
       const weight = [...this.documents.values()].reduce((total, document) => total + (document?.text.length ?? 0), 0);
       if (weight <= 16_000_000 && [...this.revisions].every(([uri, version]) => revision(uri) === version)) {
-        const entries = (projectCaches.get(revision) ?? []).filter((item) => item.key !== key);
-        entries.push({ key, input, documents: this.documents, sources: this.sources, resolutions: this.resolutions, mapped: this.mapped, revisions: this.revisions, options: this.options, program: this.program, weight, exhausted: this.exhausted, queries: this.queries });
-        while (entries.length > 8 || entries.reduce((total, item) => total + item.weight, 0) > 24_000_000) entries.shift();
-        projectCaches.set(revision, entries);
+        const page = !entryUri && !additional.length && !imports && !this.settings.preferImplementations && !this.exhausted ? this.request.document.uri : undefined;
+        rememberProject(revision, { page, key, input, documents: this.documents, sources: this.sources, resolutions: this.resolutions, mapped: this.mapped, revisions: this.revisions, options: this.options, program: this.program, weight, exhausted: this.exhausted, queries: this.queries });
       }
     }
     return this.program;

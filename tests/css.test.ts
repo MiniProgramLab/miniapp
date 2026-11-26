@@ -4,7 +4,16 @@ import type { Definition, Disposable, LanguageRequest, WorkspaceReader } from '.
 import { createCssModule } from '../src/languages/css';
 import { createWxmlPlugin } from '../src/languages/wxml';
 import type { CssOptions } from '../src/languages/css/types';
-import { clearStylesheetCache, parseStylesheet } from '../src/languages/css/parser';
+import { clearStylesheetCache, parseStylesheet, referenceAt } from '../src/languages/css/parser';
+
+test('样式引用二分定位在单词边界、注释和字符串中保留原选区', () => {
+  const text = '$色: #fff; @mixin box {color:$色} .a{@include box;content:"$色";/* $色 */}';
+  const index = parseStylesheet('memfs://css/test.scss', { text });
+  for (let offset = -1; offset <= text.length + 1; offset++) {
+    const word = index.tokens.findIndex((token) => token.kind === 'word' && token.start <= offset && offset <= token.end);
+    assert.deepEqual(referenceAt(index, offset), referenceAt(index, offset, word));
+  }
+});
 
 /** 在内存中构造引用图，光标用竖线标记，不依赖真实文件系统。 */
 function fixture(files: Record<string, string>, entry: string, options: CssOptions = {}) {

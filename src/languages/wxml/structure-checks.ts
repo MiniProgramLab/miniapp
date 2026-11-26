@@ -76,6 +76,7 @@ export function structureChecks(request: LanguageRequest, selected?: TextRange, 
       }
       stack.push(tag);
     }
+    if (!tag.attributes.length) continue;
     const attributes = new Map<string, AttributeToken>();
     for (const attribute of tag.attributes) {
       if (attributes.has(attribute.name)) report(attribute.range, 'wxml-duplicate-attribute', `属性 ${attribute.name} 重复声明。`, 'warning', () => [{ title: `删除重复属性 ${attribute.name}（保留首个）`, range: attributeRange(text, tag, attribute), newText: '' }]);
@@ -105,11 +106,16 @@ export function structureChecks(request: LanguageRequest, selected?: TextRange, 
       if (prior) previous.set(node.parent, { ...prior, end: node.range.end, chain: prior.chain && trivia(prior.end, tag.start) });
       continue;
     }
-    const conditions = [...new Map(tag.attributes.filter((attribute) => ['wx:if', 'wx:elif', 'wx:else'].includes(attribute.name)).map((attribute) => [attribute.name, attribute])).values()];
-    const condition = conditions[0], adjacent = !!prior?.chain && trivia(prior.end, tag.start);
-    if (tag.closed && conditions.length > 1) for (const extra of conditions.slice(1)) report(extra.range, 'wxml-conditional-conflict', '同一节点只能使用一个 wx:if、wx:elif 或 wx:else。', 'error', () => [{ title: `删除 ${extra.name}（保留首个条件 ${condition!.name}）`, range: attributeRange(text, tag, extra), newText: '' }]);
-    else if (tag.closed && condition && condition.name !== 'wx:if' && !adjacent && (!prior || prior.chain !== undefined)) report(condition.range, 'wxml-orphan-conditional', `${condition.name} 必须紧跟同级的 wx:if 或 wx:elif 分支。`, 'error', condition.name === 'wx:elif' && condition.valueRange ? () => [{ title: '将孤立的 wx:elif 改为 wx:if', range: condition.range, newText: 'wx:if' }] : undefined);
-    previous.set(node.parent, { end: node.range.end, chain: !tag.closed || !tag.selfClosing && !node.closing ? undefined : conditions.length <= 1 && (condition?.name === 'wx:if' || condition?.name === 'wx:elif' && adjacent) });
+    let conditions: Map<string, AttributeToken> | undefined;
+    for (const attribute of tag.attributes) if (attribute.name === 'wx:if' || attribute.name === 'wx:elif' || attribute.name === 'wx:else') {
+      (conditions ??= new Map()).set(attribute.name, attribute);
+    }
+    const count = conditions?.size ?? 0, condition = conditions?.values().next().value;
+    const adjacent = !!condition && !!prior?.chain && trivia(prior.end, tag.start);
+    if (tag.closed && condition && conditions && count > 1) {
+      for (const extra of conditions.values()) if (extra !== condition) report(extra.range, 'wxml-conditional-conflict', '同一节点只能使用一个 wx:if、wx:elif 或 wx:else。', 'error', () => [{ title: `删除 ${extra.name}（保留首个条件 ${condition.name}）`, range: attributeRange(text, tag, extra), newText: '' }]);
+    } else if (tag.closed && condition && condition.name !== 'wx:if' && !adjacent && (!prior || prior.chain !== undefined)) report(condition.range, 'wxml-orphan-conditional', `${condition.name} 必须紧跟同级的 wx:if 或 wx:elif 分支。`, 'error', condition.name === 'wx:elif' && condition.valueRange ? () => [{ title: '将孤立的 wx:elif 改为 wx:if', range: condition.range, newText: 'wx:if' }] : undefined);
+    previous.set(node.parent, { end: node.range.end, chain: !tag.closed || !tag.selfClosing && !node.closing ? undefined : count <= 1 && (condition?.name === 'wx:if' || condition?.name === 'wx:elif' && adjacent) });
   }
   return { diagnostics, actions: [...new Map(actions.map((action) => [JSON.stringify([action.title, action.edits]), action])).values()] };
 }

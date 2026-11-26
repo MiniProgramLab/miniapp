@@ -11,7 +11,7 @@ export interface ComputeReady { kind: 'ready'; error?: string }
 export interface ComputeRequest {
   kind: 'query'; id: number; method: string; args: unknown[];
   document: DocumentSnapshot; offset: number; settings: Record<string, ComputeSettings>; roots: readonly string[];
-  cancellation: SharedArrayBuffer; deferCompletionDetails: boolean; navigation: boolean;
+  cancellation: SharedArrayBuffer; deferCompletionDetails: boolean; navigation: boolean; issuesOnly?: boolean;
   baseline: readonly WorkspaceDependency[];
   scope?: number;
 }

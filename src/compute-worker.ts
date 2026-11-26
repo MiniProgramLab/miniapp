@@ -107,7 +107,10 @@ const reader: WorkspaceReader = {
   fileResolver: (uri, cancellation) => createProjectFileResolver(reader, uri, cancellation),
   navigation: {
     get active() { return !!contexts.getStore()?.message.navigation; },
-    record: (step) => { const current = contexts.getStore(); if (current && current.steps.length < 1000) current.steps.push(step); },
+    record: (step) => {
+      const current = contexts.getStore();
+      if (current && current.steps.length < 1000 && (!current.message.issuesOnly || step.code === 'budget' || step.code === 'error')) current.steps.push(step);
+    },
     capture: async (provide) => { const value = await provide(); return { value, steps: [...job().steps] }; },
   },
 };
@@ -215,12 +218,13 @@ async function query(message: ComputeRequest): Promise<void> {
       let stale = false;
       for (const item of captured.dependencies) {
         if (revisions.revision(item.uri) !== item.revision) stale = true;
-        const known = versions.get(workspaceRevisionKey(item.uri));
+        // capture 已按 workspaceRevisionKey 记录依赖，直接复用规范键。
+        const known = versions.get(item.uri);
         if (known?.local === item.revision) dependencies.push({ uri: item.uri, revision: known.host });
         else unobserved.push(item.uri);
       }
       reply.value = token.isCancellationRequested ? undefined : encode(captured.value);
-      reply.dependencies = dependencies; reply.unobserved = unobserved; reply.steps = current.steps; reply.stale = stale;
+      reply.dependencies = dependencies; reply.unobserved = unobserved; reply.steps = message.navigation ? current.steps : []; reply.stale = stale;
     });
   } catch (error) { reply.error = error instanceof Error ? error.stack ?? error.message : String(error); }
   flushCompilerCache();

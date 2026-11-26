@@ -28,11 +28,13 @@ export function createComponentCache(reader: WorkspaceReader) {
           const snapshot = await build(shared);
           if (revision && !shared.isCancellationRequested && snapshot.info?.complete === true && valid(snapshot)) {
             let size: number;
-            try { size = key.length + JSON.stringify(snapshot).length; } catch { return snapshot; }
+            // 组件信息与快照通常引用同一份依赖清单，估算驻留体积时只计算一次。
+            const payload = snapshot.info.dependencies === snapshot.dependencies ? { info: snapshot.info } : snapshot;
+            try { size = key.length + JSON.stringify(payload).length; } catch { return snapshot; }
             if (size <= 2_000_000) {
               weight += size - (completed.get(key)?.weight ?? 0);
               completed.delete(key); completed.set(key, { ...snapshot, weight: size });
-              while (completed.size > 32 || weight > 2_000_000) {
+              while (completed.size > 48 || weight > 2_000_000) {
                 const oldest = completed.keys().next().value!;
                 weight -= completed.get(oldest)!.weight; completed.delete(oldest);
               }

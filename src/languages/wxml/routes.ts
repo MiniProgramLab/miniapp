@@ -1,23 +1,38 @@
 import type { LanguagePlugin, LanguageRequest, RouteAccess, RouteResolver } from '../../api';
-import { scanTags, skipExpression } from './parser';
+import { scanTags, skipExpression, tagAt } from './parser';
+import type { TagToken } from './parser';
 
-/** navigator 仅处理当前小程序的静态 URL，跨小程序与动态插值保持开放。 */
+/** 光标交互和整页诊断共用相同的静态路由规则。 */
+function navigatorAccess(request: LanguageRequest, tag: TagToken, offset?: number): RouteAccess | undefined {
+  if (tag.closing || tag.name !== 'navigator') return undefined;
+  const url = tag.attributes.find((item) => item.name === 'url')?.valueRange;
+  if (!url || offset !== undefined && (offset < url.start || offset > url.end)) return undefined;
+  const text = request.document.text.slice(url.start, url.end);
+  const field = (name: string): string | undefined => {
+    const range = tag.attributes.find((item) => item.name === name)?.valueRange;
+    return range ? request.document.text.slice(range.start, range.end) : undefined;
+  };
+  const target = field('target');
+  const mode = field('open-type') ?? 'navigate';
+  const method = ({ navigate: 'navigateTo', redirect: 'redirectTo', switchTab: 'switchTab', reLaunch: 'reLaunch' } as const)[mode as 'navigate'];
+  if (text.split(/[?#]/, 1)[0]!.includes('{{') || target && target !== 'self' || !method) return undefined;
+  const firstExpression = text.indexOf('{{');
+  let staticUrl = '', cursor = 0;
+  for (let start = firstExpression; start >= 0; start = text.indexOf('{{', cursor)) {
+    staticUrl += text.slice(cursor, start) + '{动态}';
+    cursor = skipExpression(text, start);
+  }
+  staticUrl += text.slice(cursor);
+  const end = firstExpression < 0 ? url.end : url.start + firstExpression;
+  return { range: url, urls: [{ text: staticUrl, complete: firstExpression < 0, sources: [{ uri: request.document.uri, range: { start: url.start, end }, offset: 0 }] }], method, base: 'page', editable: true };
+}
+
+/** 诊断与文件移动仍按源码顺序枚举所有实际路由。 */
 export function navigatorAccesses(request: LanguageRequest): readonly RouteAccess[] {
   const result: RouteAccess[] = [];
   for (const tag of scanTags(request.document.text)) {
-    if (tag.closing || tag.name !== 'navigator') continue;
-    const field = (name: string): string | undefined => { const range = tag.attributes.find((item) => item.name === name)?.valueRange; return range ? request.document.text.slice(range.start, range.end) : undefined; };
-    const url = tag.attributes.find((item) => item.name === 'url')?.valueRange;
-    const text = field('url');
-    const target = field('target');
-    const mode = field('open-type') ?? 'navigate';
-    const method = ({ navigate: 'navigateTo', redirect: 'redirectTo', switchTab: 'switchTab', reLaunch: 'reLaunch' } as const)[mode as 'navigate'];
-    if (!url || text === undefined || text.split(/[?#]/, 1)[0]!.includes('{{') || target && target !== 'self' || !method) continue;
-    let staticUrl = '', offset = 0;
-    for (let start = text.indexOf('{{'); start >= 0; start = text.indexOf('{{', offset)) { staticUrl += text.slice(offset, start) + '{动态}'; offset = skipExpression(text, start); }
-    staticUrl += text.slice(offset);
-    const length = text.includes('{{') ? text.indexOf('{{') : text.length;
-    result.push({ range: url, urls: [{ text: staticUrl, complete: !text.includes('{{'), sources: [{ uri: request.document.uri, range: { start: url.start, end: url.start + length }, offset: 0 }] }], method, base: 'page', editable: true });
+    const access = navigatorAccess(request, tag);
+    if (access) result.push(access);
   }
   return result;
 }
@@ -26,7 +41,10 @@ export function navigatorAccesses(request: LanguageRequest): readonly RouteAcces
 export function createNavigatorPlugin(routes: RouteResolver): LanguagePlugin {
   /** 当前属性查询不会扫描无关模板或解析普通字符串。 */
   async function selected(request: LanguageRequest) {
-    const access = navigatorAccesses(request).find((item) => request.offset >= item.range.start && request.offset <= item.range.end);
+    if (request.cancellation.isCancellationRequested) return undefined;
+    // 属性右边界仍属于该 URL；缺少闭合引号或紧邻下一标签时也按原范围命中。
+    const tag = tagAt(request.document.text, request.offset - 1, 'document');
+    const access = tag && navigatorAccess(request, tag, request.offset);
     return access ? routes.query(request, access) : undefined;
   }
   return { id: 'miniprogramlab.navigator-routes', displayName: '模板页面路由', languages: ['wxml'],

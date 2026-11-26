@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { LanguageRequest, WorkspaceReader } from '../src/api';
+import type { LanguageRequest, RouteAccess, WorkspaceReader } from '../src/api';
 import { createComponentScriptResolver, createScriptResolver } from '../src/languages/typescript';
 import type { ScriptOptions } from '../src/languages/typescript/project';
-import { createComponentResolver, createNavigatorPlugin, createRouteContextResolver } from '../src/languages/wxml';
+import { createComponentResolver, createNavigatorPlugin, createRouteContextResolver, navigatorAccesses } from '../src/languages/wxml';
 import { createProjectFileResolver, createRoutePlugin, createRouteResolver } from '../src/resolution';
 
 /** 真实语言组合使用内存草稿，所有更新均不写入用户项目。 */
@@ -221,6 +221,25 @@ test('模板 navigator 共享路由能力，动态 URL 与跨小程序目标保�
   assert.deepEqual(await external.features.diagnostics!.provide(external.request), []);
   const query = fixture({ ...app, 'src/pages/home/index.wxml': '<navigator url="/reports/detail/in|dex?recordId={{id}}"/>' }, 'src/pages/home/index.wxml');
   assert.ok((await query.definitions()).some((item) => item.path === 'src/reports/detail/index.ts'));
+});
+
+test('逐光标路由查询与全文枚举一致，保留空值、右边界和未完成标签', async () => {
+  const text = '<!--<navigator url="fake"/>--><wxs>var s=\'<navigator url="fake"/>\';</wxs>'
+    + '<navigator url=""/><navigator url="/甲?id={{id}}"/><navigator target="miniProgram" url="skip"/>'
+    + '<navigator url={{dynamic}}/><navigator url=/open<view/><navigator url="尾部';
+  const request: LanguageRequest = { document: { uri: 'memfs:///page.wxml', text, version: 1, languageId: 'wxml' }, offset: 0, cancellation: { isCancellationRequested: false } };
+  const selected: RouteAccess[] = [];
+  const features = createNavigatorPlugin({ query: async (_request, access) => {
+    selected.push(access);
+    return { definitions: [], completions: [], diagnostics: [] };
+  } }).setup({ logger: { info() {}, error() {} }, subscriptions: { add: (item) => item } });
+  const all = navigatorAccesses(request);
+  assert.deepEqual(all.map((access) => text.slice(access.range.start, access.range.end)), ['', '/甲?id={{id}}', '/open', '尾部']);
+  for (let offset = 0; offset <= text.length; offset++) {
+    selected.length = 0;
+    await features.hover!.provide({ ...request, offset });
+    assert.deepEqual(selected, all.filter((item) => offset >= item.range.start && offset <= item.range.end), `光标位置 ${offset}`);
+  }
 });
 
 test('JSONC、配置宏及多应用目录保留最近应用边界', async () => {

@@ -1,5 +1,5 @@
 import type { LanguageRequest, LinkedEditing } from '../../api';
-import { scanTags } from './parser';
+import { scanTags, tagStartingAtOrBefore } from './parser';
 import type { TagToken } from './parser';
 import { structure } from './structure';
 
@@ -28,9 +28,10 @@ export function provideLinkedTags(request: LanguageRequest): LinkedEditing | und
   const index = structure(request.document.text, request.cancellation);
   if (!index) return undefined;
   const { tags, pairs } = index;
-  const tag = tags.find((item) => request.offset >= item.nameRange.start && request.offset <= item.nameRange.end);
-  const partner = tag && pairs.get(tag.start);
-  if (!tag || !partner) return undefined;
+  const tag = tagStartingAtOrBefore(tags, request.offset);
+  if (!tag || request.offset < tag.nameRange.start || request.offset > tag.nameRange.end) return undefined;
+  const partner = pairs.get(tag.start);
+  if (!partner) return undefined;
   return { ranges: [tag.nameRange, partner.nameRange].sort((left, right) => left.start - right.start), wordPattern: tagWordPattern };
 }
 
@@ -41,8 +42,8 @@ export function provideAutoClosingTag(request: LanguageRequest): string | undefi
   const index = structure(text, request.cancellation);
   if (!index) return undefined;
   const { tags, pairs, unclosed } = index;
-  const tag = tags.find((item) => item.end === request.offset && item.closed && !item.closing && !item.selfClosing && item.name);
-  if (!tag) return undefined;
+  const tag = tagStartingAtOrBefore(tags, request.offset - 1);
+  if (!tag || tag.end !== request.offset || !tag.closed || tag.closing || tag.selfClosing || !tag.name) return undefined;
   // 外层同名标签缺少配对时，已有结束标签属于外层，仍需补齐当前新标签。
   if (pairs.has(tag.start) && !unclosed.some((item) => item.start < tag.start && item.name === tag.name)) return undefined;
   return `</${tag.name}>`;

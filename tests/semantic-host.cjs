@@ -375,7 +375,14 @@ exports.run = async function run() {
     assert.equal(await vscode.workspace.applyEdit(instanceRename), true);
     assert.match(instance.getText(), /panel.openPanel/); assert.match(instancePanel.getText(), /openPanel\(count/);
     await vscode.window.showTextDocument(instance, { preview: false, preserveFocus: false });
+    // 原生撤销按当前焦点分派，两个编辑缓冲区的更新可能晚于命令返回。
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    assert.equal(vscode.window.activeTextEditor?.document.uri.toString(), instance.uri.toString());
     await vscode.commands.executeCommand('undo');
+    const undoDeadline = Date.now() + 2500;
+    while ((instance.getText() !== files['instance.ts'] || instancePanel.getText() !== files['instance-panel.ts']) && Date.now() < undoDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     assert.equal(instance.getText(), files['instance.ts']); assert.equal(instancePanel.getText(), files['instance-panel.ts'], '一次撤销必须恢复实例调用和声明');
     const changeInstance = new vscode.WorkspaceEdit();
     changeInstance.replace(instancePanel.uri, new vscode.Range(instancePanel.positionAt(methodAt), instancePanel.positionAt(methodAt + 4)), 'hide');

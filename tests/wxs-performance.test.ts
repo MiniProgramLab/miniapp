@@ -2,9 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LanguageRequest, WorkspaceReader } from '../src/api';
 import { clearModuleCache, scriptModules } from '../src/languages/wxml/wxs';
+import { createWxmlPlugin } from '../src/languages/wxml';
 import { queryWxs } from '../src/languages/typescript/wxs';
 import { ScriptProject } from '../src/languages/typescript/project';
 import ts from 'typescript';
+
+test('模板仅在含有内联 WXS 时请求脚本诊断，保留同时引用的外部模块', async () => {
+  const calls: string[][] = [];
+  const plugin = createWxmlPlugin(undefined, { resolve: () => [], wxsDiagnostics: (_request, modules) => {
+    calls.push(modules.map((module) => module.name)); return [];
+  } }).setup({ logger: { info() {}, error() {} }, subscriptions: { add: (item) => item } });
+  const external = '<wxs module="tools" src="./tools.wxs"/>';
+  for (const text of ['<view/>', external, external + '<wxs module="local">exports.num=1;</wxs>']) {
+    await plugin.diagnostics!.provide({ document: { uri: 'file:///page.wxml', languageId: 'wxml', version: 1, text }, offset: 0, cancellation: { isCancellationRequested: false } });
+  }
+  assert.deepEqual(calls, [['tools', 'local']]);
+});
 
 /** 同一模块快照用于比较独立能力和组合查询的结果。 */
 test('WXS 按能力查询保留相同定义与说明，补全详情仅在选中后生成', async () => {

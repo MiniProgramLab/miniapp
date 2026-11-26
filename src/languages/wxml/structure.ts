@@ -89,6 +89,7 @@ export function structure(text: string, cancellation?: LanguageRequest['cancella
       const node = stack[match]!;
       node.closing = tag; node.range = { start: node.opening.start, end: tag.end };
       pairs.set(node.opening.start, tag); pairs.set(tag.start, node.opening);
+      stack.pop(); continue;
     }
     // 错误交叉闭合仍保留可读的大纲边界，但不能成为安全标签对。
     for (let index = Math.max(0, match); index < stack.length; index++) if (!stack[index]!.closing) stack[index]!.range = { start: stack[index]!.opening.start, end: index === match ? tag.end : tag.start };

@@ -17,6 +17,11 @@ test('线程缓存合并阴性探测并重播依赖，文件新增后重新读�
   assert.deepEqual(captured.dependencies, [{ uri, revision: revisions.revision(uri) }]); assert.equal(reads, 1);
   value = { text: 'export interface Model {title:string}', version: 1 }; revisions.changed(uri, 'memfs:///cache', true);
   assert.deepEqual(await cache.read('read', [uri]), value); assert.equal(reads, 2);
+  const known = await tracking.capture(() => cache.lookup(uri));
+  assert.deepEqual(known.value?.document, value);
+  assert.deepEqual(known.dependencies, [{ uri, revision: revisions.revision(uri) }]);
+  revisions.changed(uri);
+  assert.equal(cache.lookup(uri)?.document, undefined, '正文变化后不能同步返回旧版本');
 });
 
 test('并发等待读取期间文件变化时不复用旧版本，两位调用者均取得新快照', async () => {

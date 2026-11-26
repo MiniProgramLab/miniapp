@@ -67,6 +67,29 @@ test('只分类记录当前发布 tag 的变更，保留历史说明且重复执
   assert.equal((await generateChangelog({ root: graph.root, tag: 'v0.0.3' })).content, release.content);
 });
 
+test('纯发版提交不进入日志，混合提交保留实际改动和其他工程维护', async (context) => {
+  const graph = await fixture(context);
+  await graph.commit('feat: 初始化能力');
+  await graph.commit('chore: 发布 1.0.0 版本');
+  await graph.commit('build(release): 发布 v1.0.0 版本');
+  await graph.git('tag', 'v1.0.0');
+  const initial = await generateChangelog({ root: graph.root });
+  assert.match(initial.content, /初始化能力/);
+  assert.doesNotMatch(initial.content, /发布 v?1\.0\.0 版本|工程维护|构建与发布|release：/);
+  const change = await graph.commit('perf: 优化查询并发布 1.0.1 版本');
+  await graph.commit('fix(wxml): 修复标签，发布 1.0.1 版本');
+  await graph.commit('chore: 调整发布工具配置');
+  await graph.commit('chore: 发布 1.0.1 版本');
+  await graph.git('tag', 'v1.0.1');
+  const updated = await generateChangelog({ root: graph.root, tag: 'v1.0.1' });
+  assert.match(updated.content, /### 性能优化\n\n- 优化查询（/);
+  assert.ok(updated.content.includes(`/commit/${change}`));
+  assert.match(updated.content, /wxml：修复标签（/);
+  assert.match(updated.content, /### 工程维护\n\n- 调整发布工具配置/);
+  assert.doesNotMatch(updated.content, /发布 v?1\.0\.[01] 版本/);
+  assert.equal((await generateChangelog({ root: graph.root, tag: 'v1.0.0' })).content, updated.content);
+});
+
 test('旁支版本、合并提交和旧 tag 重跑不会污染版本边界或丢失新版本', async (context) => {
   const graph = await fixture(context);
   await graph.commit('feat: 公共基础');

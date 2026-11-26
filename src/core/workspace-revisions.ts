@@ -22,22 +22,31 @@ export function* workspaceAncestorKeys(uri: string): Generator<string> {
 /** 有界修订仅记录实际观察过的依赖，构建噪声不占满语义缓存索引。 */
 export function createWorkspaceRevisions(onCapacityReset?: () => void) {
   let environment = 0;
-  const revisions = new Map<string, number>();
-  const normalized = new Map<string, string>();
+  /** 同一 URI 的所有写法共享版本值，只有变更时才生成新的标识。 */
+  interface Revision { count: number; value: string }
+  const revisions = new Map<string, Revision>();
+  const byUri = new Map<string, Revision>();
   /** 配置变化和索引回收保守失效，普通内容变化不增加全局版本。 */
-  const invalidate = (): void => { environment++; revisions.clear(); normalized.clear(); };
+  const invalidate = (): void => { environment++; revisions.clear(); byUri.clear(); };
   /** 没有观察过的文件在首次读取前无需保存事件历史。 */
-  const bump = (uri: string): void => { const own = workspaceRevisionKey(uri); if (revisions.has(own)) revisions.set(own, revisions.get(own)! + 1); };
+  const bump = (uri: string): void => {
+    const slot = revisions.get(workspaceRevisionKey(uri));
+    if (slot) slot.value = `${environment}:${++slot.count}`;
+  };
   return {
     /** 首次读取建立修订槽位，超过上限时统一废弃旧快照。 */
     revision(uri: string): string {
-      const own = normalized.get(uri) ?? workspaceRevisionKey(uri);
-      if (!revisions.has(own)) {
+      const cached = byUri.get(uri);
+      if (cached) return cached.value;
+      const own = workspaceRevisionKey(uri);
+      let slot = revisions.get(own);
+      if (!slot) {
         if (revisions.size >= 65536) { invalidate(); onCapacityReset?.(); }
-        revisions.set(own, 0);
+        slot = revisions.get(own) ?? { count: 0, value: `${environment}:0` };
+        revisions.set(own, slot);
       }
-      if (normalized.size < 65536) normalized.set(uri, own);
-      return `${environment}:${revisions.get(own)}`;
+      if (byUri.size < 65536) byUri.set(uri, slot);
+      return slot.value;
     },
     invalidate,
     /** 新增与删除更新相关祖先目录；排除目录的事件只影响其内部已观察依赖。 */

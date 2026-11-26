@@ -1,6 +1,7 @@
+import { tokenAt } from './lexer';
 import type { Definition, Hover, LanguageRequest, TextRange, WorkspaceReader } from '../../api';
 import { referenceAt, symbolName } from './parser';
-import { argumentsIn, conditionalDeclaration, declarationComment, declarationOf, tokenAt, uncertainAssignment } from './preview';
+import { argumentsIn, conditionalDeclaration, declarationComment, declarationOf, uncertainAssignment } from './preview';
 import type { StyleDeclaration } from './preview';
 import { StyleProject } from './project';
 import { styleDeclarationSymbol } from './symbol-index';

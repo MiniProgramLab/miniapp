@@ -136,13 +136,15 @@ export class ComputeTransport {
       if (worker !== this.worker) return;
       const dependencies = new Map(result.dependencies.map((item) => [item.uri, item.revision]));
       if (before !== undefined) dependencies.set(dependency, before);
+      let stale = false;
       for (const [key, version] of dependencies) {
         if (!job.dependencies.has(key)) job.dependencies.set(key, version);
         if (!reader.revision || reader.revision(key) === version) this.versions.set(key, version);
+        else stale = true;
       }
       send({ kind: 'read-result', id: message.id, value: result.value,
         dependencies: [...dependencies].map(([uri, revision]) => ({ uri, revision })),
-        stale: !!reader.revision && [...dependencies].some(([uri, revision]) => reader.revision!(uri) !== revision) });
+        stale });
     } catch (error) {
       send({ kind: 'read-result', id: message.id, error: String(error), dependencies: [], stale: true });
     }
@@ -259,7 +261,7 @@ export class ComputeTransport {
         offset: request.offset,
         cancellation: cancellation.buffer as SharedArrayBuffer, roots, settings: settings.value,
         baseline: [...dependencies].map(([uri, revision]) => ({ uri, revision })),
-        deferCompletionDetails: !!request.deferCompletionDetails, navigation: !!reader.navigation?.active, ...(scope === undefined ? {} : { scope }) };
+        deferCompletionDetails: !!request.deferCompletionDetails, navigation: !!reader.navigation?.active, issuesOnly: !!reader.navigation?.issuesOnly, ...(scope === undefined ? {} : { scope }) };
       const reply = await new Promise<ComputeReply>((resolve, reject) => {
         // 已被编辑器取消的任务立即同步取消位，无需等待下一次轮询。
         for (const job of this.jobs.values()) if (job.request.cancellation.isCancellationRequested) Atomics.store(job.cancellation, 0, 1);
@@ -269,19 +271,23 @@ export class ComputeTransport {
       if (reply.error) throw new Error(reply.error);
       for (const item of reply.dependencies) if (!dependencies.has(item.uri)) dependencies.set(item.uri, item.revision);
       for (const uri of reply.unobserved) if (reader.revision && !dependencies.has(uri)) dependencies.set(uri, reader.revision(uri));
-      const changed = reader.revision ? [...dependencies].filter(([uri, version]) => reader.revision!(uri) !== version) : [];
+      // 每个依赖只取一次当前修订，使用同一个观察值判断重试和更新线程记录。
+      const changed: string[] = [];
+      for (const [uri, version] of dependencies) {
+        if (reader.revision && reader.revision(uri) !== version) changed.push(uri);
+        else this.versions.set(uri, version);
+      }
+      while (this.versions.size > 8192) this.versions.delete(this.versions.keys().next().value!);
       const settingsChanged = method !== 'path' && !!this.host.settingsRevision && settings.key !== this.settings(request, args).key;
       if ((reply.stale || changed.length || settingsChanged) && !request.cancellation.isCancellationRequested) {
         // 已有文件事件无需再次全局失效，避免并发重试互相废弃刚完成的图。
-        if (!this.changes && reader.revision) for (const [uri] of changed) {
+        if (!this.changes && reader.revision) for (const uri of changed) {
           const current = reader.revision(uri);
           if (this.versions.get(uri) !== current) { worker.postMessage({ kind: 'change', uri, change: 'content' }); this.versions.set(uri, current); }
         }
         continue;
       }
       for (const step of reply.steps) reader.navigation?.record(step);
-      for (const [uri, version] of dependencies) if (!reader.revision || reader.revision(uri) === version) this.versions.set(uri, version);
-      while (this.versions.size > 8192) this.versions.delete(this.versions.keys().next().value!);
       return { value: this.revive(reply.value, request, this.generation, dependencies, { method, args, ...(fallback ? { fallback } : {}) }) as T, dependencies: [...dependencies].map(([uri, revision]) => ({ uri, revision })) };
     }
     throw new Error('查询期间依赖持续变化，请重新获取语义快照。');

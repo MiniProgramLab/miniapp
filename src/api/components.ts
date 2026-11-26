@@ -59,6 +59,12 @@ export interface ComponentInspection {
   readonly properties?: readonly string[];
   readonly events?: boolean;
   readonly registrations?: boolean;
+  /** 诊断只需要表达式参数的类型、全部必填项和已绑定事件的 detail。 */
+  readonly diagnostics?: {
+    /** 省略时跳过参数检查，空数组仍读取必填项。 */
+    readonly properties?: readonly string[];
+    readonly events: readonly string[];
+  };
 }
 
 /** 组件脚本查询允许按实际交互选择需要的元数据。 */

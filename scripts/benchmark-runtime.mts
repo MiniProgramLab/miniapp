@@ -4,10 +4,16 @@ import { performance } from 'node:perf_hooks';
 import type { LanguageRequest, WorkspaceReader } from '../src/api';
 import { createWorkspaceRevisions } from '../src/core/workspace-revisions';
 import { createDependencyTracking } from '../src/adapters/vscode/dependency-tracking';
+import { checkWorkspace } from '../src/core/workspace-check';
+import { createProjectFileResolver } from '../src/resolution';
+import { metadataDiagnostics } from '../src/languages/wxml/metadata';
 import { clearTagCache, scanTags, tagAt } from '../src/languages/wxml/parser';
 import { expressionAt, templateExpressions } from '../src/languages/wxml/expression';
+import { templateDiagnostics } from '../src/languages/wxml/checks';
 import { createScriptResolver } from '../src/languages/typescript';
-import { createTemplateResolver } from '../src/languages/wxml';
+import { createNavigatorPlugin, createTemplateResolver } from '../src/languages/wxml';
+import { provideAutoClosingTag, provideLinkedTags } from '../src/languages/wxml/tag-editing';
+import { structure } from '../src/languages/wxml/structure';
 import { createCssModule } from '../src/languages/css';
 
 /** 合成工作区只通过公共端口访问，不依赖业务文件名或本机工程。 */
@@ -46,6 +52,27 @@ results.push(await measure('wxml.tagAt.hot', () => { let total = 0; for (let ind
 templateExpressions(text);
 results.push(await measure('wxml.expressionAt.hot', () => { let total = 0; for (let index = 0; index < 100; index++) total += expressionAt(text, text.lastIndexOf('title'))?.range.start ?? 0; return total; }));
 
+// 在结构已解析的长页面中查询末尾标签，分别记录路由选择和标签配对的耗时。
+const links = '<view><navigator url="/detail?id={{id}}">详情</navigator></view>\n'.repeat(1500) + '<footer>';
+const page = workspace({ 'page.wxml': links }, 'page.wxml').request;
+const route = createNavigatorPlugin({ query: async (_request, access) => ({
+  definitions: [], completions: [], diagnostics: [], hover: { title: access.method, description: access.urls[0]!.text, range: access.range },
+}) }).setup({ logger: { info() {}, error() {} }, subscriptions: { add: (item) => item } });
+const url = { ...page, offset: links.lastIndexOf('/detail') };
+const closing = { ...page, offset: links.lastIndexOf('</navigator>') + 3 };
+const insertion = { ...page, offset: links.length };
+structure(links);
+results.push(await measure('wxml.navigator.hover.hot', async () => {
+  const hover = await route.hover!.provide(url);
+  assert.ok(hover);
+  return hover;
+}));
+results.push(await measure('wxml.tags.edit.hot', () => {
+  const linked = provideLinkedTags(closing), insert = provideAutoClosingTag(insertion);
+  assert.ok(linked); assert.equal(insert, '</footer>');
+  return { linked, insert };
+}));
+
 const types = Array.from({ length: 200 }, (_, index) => `/** 字段说明 */ field${index}:string;`).join('\n');
 const typed = workspace({ 'page.wxml': '{{model.}}', 'page.ts': `import type {Model} from './types';Page({data:{model:{} as Model}});`, 'types.ts': 'interface Base {' + types + '} export type Model = {[K in keyof Base as `mapped_${K & string}`]:Base[K]} & {enabled:boolean};' }, 'page.wxml', 8);
 const scripts = createScriptResolver(typed.reader);
@@ -60,6 +87,25 @@ const scoped = workspace({ 'page.wxml': scopedMarkup, 'page.ts': "Page({data:{gr
 const scopedScripts = createScriptResolver(scoped.reader), scopedExpressions = templateExpressions(scopedMarkup);
 results.push(await measure('typescript.scoped.diagnostics', async () => (await scopedScripts.diagnoseExpressions!({ ...scoped.request, analysisScope: {} }, scopedExpressions)).map((items) => items?.map((item) => item.code)), scoped.reads, 12));
 
+// 每轮改动页面末尾的注释，使模板索引失效；诊断仍须在相同源码位置报告同一处错误。
+const repeatedRows = '<view wx:for="{{groups}}" wx:for-item="group"><view wx:for="{{group.rows}}" wx:for-item="row">'
+  + '<view><text>{{row.label}}</text><text>{{group.title}}</text></view>'.repeat(850)
+  + '</view></view>{{absent}}<template name="empty"><view/></template>';
+const edited = workspace({ 'page.wxml': repeatedRows, 'page.ts': "Page({data:{groups:[{title:'组', rows:[{label:'行'}]}]}});" }, 'page.wxml');
+const editedScripts = createTemplateResolver(edited.reader, createScriptResolver(edited.reader));
+let editVersion = 0;
+/** 修改后的快照分别用于测量表达式收集及包含脚本语义的整轮名称诊断。 */
+const nextEdit = () => ({
+  ...edited.request, analysisScope: {}, document: { ...edited.request.document, text: repeatedRows + '<!--' + ++editVersion + '-->', version: editVersion },
+});
+results.push(await measure('wxml.edited.expressions', () => templateExpressions(nextEdit().document.text), undefined, 15));
+results.push(await measure('wxml.edited.nameDiagnostics', async () => {
+  const findings = await templateDiagnostics(nextEdit(), editedScripts);
+  assert.equal(findings.length, 1);
+  assert.equal(repeatedRows.slice(findings[0]!.range.start, findings[0]!.range.end), 'absent');
+  return findings;
+}, edited.reads, 15));
+
 const styleText = Array.from({ length: 1800 }, (_, index) => `$unused${index}:${index}px;`).join('\n')
   + '\n$seed:#fff; $a:$seed; $b:$a; $tone:$b;\n@mixin box {\n' + Array.from({ length: 16 }, (_, index) => `prop-${index}:$tone;`).join('\n') + '\n}\na {@include box;}';
 const styles = workspace({ 'index.scss': styleText }, 'index.scss', styleText.lastIndexOf('box') + 1);
@@ -71,4 +117,40 @@ const pageScripts = Object.fromEntries(Array.from({ length: 8 }, (_, index) => [
 const templates = workspace({ ...pages, ...pageScripts, 'shared.wxml': '<template name="row">{{title}}</template>' }, 'shared.wxml', 25);
 const resolver = createTemplateResolver(templates.reader, createScriptResolver(templates.reader));
 results.push(await measure('wxml.named.hover', async () => { const hover = await resolver.hover!(templates.request, { text: 'title', range: { start: 23, end: 28 }, bindings: [] }); assert.ok(hover); return { title: hover.title, type: hover.type, description: hover.description }; }, templates.reads, 12));
+
+// 每次新建解析器，让页面诊断和导航对同一配置的复用也纳入基准。
+const paths = workspace({ 'page.wxml': '<card/>', 'package.json': '{}', 'vite.config.ts': 'import base from "./base"; export default base;',
+  'base.ts': 'export default {resolve:{alias:{"@card":"./components/card"}}};' }, 'page.wxml');
+results.push(await measure('resolution.alias.newResolver', async () => {
+  const uri = paths.request.document.uri;
+  const targets = await createProjectFileResolver(paths.reader, uri).candidates('@card', uri, 'script');
+  assert.ok(targets.some((target) => target.endsWith('/components/card')));
+  return targets;
+}, paths.reads));
+
+// 重复标签使用普通属性和等价事件名，诊断仍逐个返回源码坐标。
+const catalog = { tags: [{ name: 'card', description: '', attributes: [
+  { name: 'bindtap', description: '', type: 'event' }, { name: 'old', description: '', type: 'string', deprecated: '已弃用' },
+] }], globalAttributes: [{ name: 'title', description: '', type: 'string' }] };
+const cards = '<card catch:tap="tap" title="标题"/>'.repeat(100) + '<card old="x"/>';
+const metadata = workspace({ 'page.wxml': cards.repeat(10) }, 'page.wxml');
+results.push(await measure('wxml.metadata.diagnostics', () => {
+  const findings = metadataDiagnostics(metadata.request, catalog);
+  assert.equal(findings.length, 10);
+  return findings;
+}));
+
+// 报告包含许多无问题文件和一条真实诊断，检查 UTF-16 行列与覆盖数。
+const cleanText = '<view/>\r\n'.repeat(1200), marked = cleanText + '😀错';
+const checkFiles = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [i + '.wxml', i === 31 ? marked : cleanText]));
+const project = workspace(checkFiles, '31.wxml');
+const files = Object.keys(checkFiles).map((name) => ({ uri: new URL(name, project.request.document.uri).href, languageId: 'wxml' }));
+results.push(await measure('workspace.report.positions', async () => {
+  const { report } = await checkWorkspace(project.reader, files, [{ id: 'fixture', name: '测试', languages: ['wxml'], active: () => true,
+    provide: (request) => request.document.text.endsWith('错') ? [{ code: 'test', severity: 'warning', message: '测试', range: { start: marked.length - 1, end: marked.length } }] : [],
+  }], { cancellation: project.request.cancellation });
+  assert.equal(report.checked, files.length);
+  assert.deepEqual(report.findings[0]?.position.start, { line: 1200, character: 2 });
+  return report.findings;
+}, project.reads, 12));
 console.log(JSON.stringify({ gc: !!global.gc, results }, null, 2));

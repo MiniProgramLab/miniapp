@@ -57,7 +57,8 @@ export function createScriptResolver(reader: WorkspaceReader, options: (uri: str
     for (const context of contexts) {
       const project = projectFor(request, context.uri);
       const scope = await queryContext(project, request, expression, context.scopes);
-      const result = analyzeTemplate(project, request, expression, context.scopes, scope, mode !== 'full', mode !== 'diagnostics');
+      const result = analyzeTemplate(project, request, expression, context.scopes, scope, mode !== 'full', mode !== 'diagnostics',
+        mode === 'diagnostics' && !reader.navigation?.active);
       const calls = expression.modules?.length ? await checkWxsCalls(reader, request, expression, options(request.document.uri), scope ? (argument) => valueType(scope.values, evaluate(argument, scope.roots, scope.values, { uri: request.document.uri, offset: expression.range.start, prefix: expression.objectLiteral ? 2 : 1 })) : undefined) : [];
       if (request.cancellation.isCancellationRequested) return undefined;
       if (!result && !calls.length) return undefined;

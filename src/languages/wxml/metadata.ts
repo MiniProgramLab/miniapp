@@ -198,6 +198,23 @@ export function createMetadataResolver(reader: WorkspaceReader, options: (uri: s
   return { load };
 }
 
+/** 同一事件的 bind、catch 等写法共享声明，普通属性保留原名。 */
+function attributeKey(name: string): string { const event = eventAttribute(name); return event ? 'event:' + event.name : 'attr:' + name; }
+
+/** 声明列表随元数据快照替换，同一列表的首个匹配项优先。 */
+const diagnosticFields = new WeakMap<readonly AttributeData[], ReadonlyMap<string, AttributeData>>();
+function fieldsFor(attributes: readonly AttributeData[]): ReadonlyMap<string, AttributeData> {
+  const cached = diagnosticFields.get(attributes);
+  if (cached) return cached;
+  const fields = new Map<string, AttributeData>();
+  for (const field of attributes) {
+    const key = attributeKey(field.name);
+    if (!fields.has(key)) fields.set(key, field);
+  }
+  diagnosticFields.set(attributes, fields);
+  return fields;
+}
+
 /** 版本与弃用检查只使用明确元数据，未知 SDK 不猜测兼容性。 */
 export function metadataDiagnostics(request: LanguageRequest, catalog: MetadataCatalog): readonly Diagnostic[] {
   const result: Diagnostic[] = (catalog.issues ?? []).map((message) => ({ range: { start: 0, end: 0 }, severity: 'warning', code: 'component-metadata-config', message }));
@@ -206,14 +223,17 @@ export function metadataDiagnostics(request: LanguageRequest, catalog: MetadataC
     if (since && catalog.sdkVersion && older(catalog.sdkVersion, since)) result.push({ range, severity: 'warning', code: 'component-sdk-version', message: `${label} 需要基础库 ${since}，当前目标为 ${catalog.sdkVersion}。` });
     if (data.deprecated) result.push({ range, severity: 'warning', code: 'deprecated-component-api', message: `${label} 已弃用：${data.deprecated}` });
   };
+  const tags = new Map<string, TagData>();
+  for (const tag of catalog.tags) if (!tags.has(tag.name)) tags.set(tag.name, tag);
+  const globals = fieldsFor(catalog.globalAttributes);
   for (const tag of scanTags(request.document.text)) {
     if (request.cancellation.isCancellationRequested) return [];
     if (tag.closing) continue;
-    const data = catalog.tags.find((item) => item.name === tag.name);
+    const data = tags.get(tag.name);
     if (data) inspect(data, tag.nameRange, `<${tag.name}>`);
     for (const attribute of tag.attributes) {
-      const event = eventAttribute(attribute.name);
-      const field = [...data?.attributes ?? [], ...catalog.globalAttributes].find((item) => item.name === attribute.name || event && eventAttribute(item.name)?.name === event.name);
+      const key = attributeKey(attribute.name);
+      const field = (data && fieldsFor(data.attributes).get(key)) ?? globals.get(key);
       if (field) inspect(field, attribute.range, `<${tag.name}> 的 ${attribute.name}`);
     }
   }

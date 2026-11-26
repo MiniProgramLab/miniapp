@@ -1,4 +1,4 @@
-import type { ComponentResolver, LanguageFeatures, LanguagePlugin, LanguageRequest, ScriptDefinitionResolver, StyleClassResolver, WorkspaceReader } from '../../api';
+import type { ComponentResolver, Diagnostic, LanguageFeatures, LanguagePlugin, LanguageRequest, ScriptDefinitionResolver, StyleClassResolver, WorkspaceReader } from '../../api';
 export { templateFileReferences } from './file-definition';
 export { navigatorAccesses } from './routes';
 import { provideClassDefinition } from './definition';
@@ -63,6 +63,8 @@ export function createWxmlPlugin(styles?: StyleClassResolver, scripts?: ScriptDe
     languages: ['wxml'],
     /** 声明本模块具备的能力，无需了解 VS Code 的注册方式。 */
     setup({ subscriptions }) {
+      /** 首次语义检查允许两路重叠等待读取，编辑后的检查串行复用已建脚本图。 */
+      const checkedPages = new Set<string>();
       subscriptions.add({ dispose: clearTagCache });
       subscriptions.add({ dispose: clearExpressionCache });
       subscriptions.add({ dispose: clearModuleCache });
@@ -85,12 +87,35 @@ export function createWxmlPlugin(styles?: StyleClassResolver, scripts?: ScriptDe
             request = { ...request, analysisScope: {} };
             const structural = structureChecks(request, undefined, reader?.navigation).diagnostics;
             if (!hasSourceDirectory(request.document.uri)) return structural;
-            const names = scripts?.analyze ? await templateDiagnostics(request, scripts) : [];
-            const events = await components?.diagnostics?.(request, scripts) ?? [];
+            const uri = request.document.uri;
+            const checkNames = () => scripts?.analyze ? templateDiagnostics(request, scripts) : [];
+            let names: readonly Diagnostic[], events: readonly Diagnostic[];
+            if (scripts?.analyze && components?.diagnostics && reader?.capture && !checkedPages.has(uri)) {
+              // 分开分析作用域，两个在途结果不会借用对方尚未完成的 Program。
+              const [nameResult, eventResult] = await Promise.allSettled([
+                checkNames(),
+                components.diagnostics({ ...request, analysisScope: {} }, scripts),
+              ]);
+              if (nameResult.status === 'rejected') throw nameResult.reason;
+              if (eventResult.status === 'rejected') throw eventResult.reason;
+              names = nameResult.value; events = eventResult.value;
+            } else {
+              names = await checkNames();
+              events = await components?.diagnostics?.(request, scripts) ?? [];
+            }
             const data = metadata && await metadata.load(request);
             const versions = data ? metadataDiagnostics(request, data) : [];
-            const wxs = await scripts?.wxsDiagnostics?.(request, scriptModules(request)) ?? [];
+            // 外部 WXS 在自己的文档中检查，只有内联模块需要把诊断映射到模板。
+            let wxs: readonly Diagnostic[] = [];
+            if (scripts?.wxsDiagnostics) {
+              const modules = scriptModules(request);
+              if (modules.some((module) => module.inline)) wxs = await scripts.wxsDiagnostics(request, modules);
+            }
             const resources = reader ? await templateFileDiagnostics(request, reader) : [];
+            if (!request.cancellation.isCancellationRequested) {
+              checkedPages.delete(uri); checkedPages.add(uri);
+              if (checkedPages.size > 64) checkedPages.delete(checkedPages.values().next().value!);
+            }
             return [...new Map([...structural, ...names, ...events, ...versions, ...wxs, ...resources].map((item) => [`${item.range.start}:${item.code ?? item.message}`, item])).values()];
           },
         },

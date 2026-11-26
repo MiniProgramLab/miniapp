@@ -11,6 +11,8 @@ export interface WorkspaceDirectoryEntry {
 export interface WorkspacePathSnapshot {
   readonly kind: 'file' | 'directory' | 'missing';
   readonly dependencies: readonly import('./index').WorkspaceDependency[];
+  /** 只有已读取并核对修订的文件才携带正文，目录清单只确认候选存在。 */
+  readonly document?: import('./index').WorkspaceText;
 }
 
 /** 路径引用保留原始文本位置；扩展名由所属语言声明。 */

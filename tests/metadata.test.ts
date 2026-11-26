@@ -5,6 +5,15 @@ import { createWxmlPlugin } from '../src/languages/wxml';
 import { createMetadataResolver, metadataDiagnostics, parseMetadata } from '../src/languages/wxml/metadata';
 import { provideCompletions, provideHover } from '../src/languages/wxml/service';
 
+test('元数据诊断按首个等价事件和组件属性优先级选择声明', () => {
+  const { request } = fixture('<card capture-catch:tap="f" tap="x"/><other catchtap="f"/>');
+  const field = (name: string, deprecated: string) => ({ name, description: '', type: 'string', deprecated });
+  const catalog = { tags: [{ name: 'card', description: '', attributes: [field('bindtap', '组件'), field('capture-catch:tap', '后声明'), field('tap', '普通属性')] }], globalAttributes: [field('catchtap', '全局')] };
+  assert.deepEqual(metadataDiagnostics(request, catalog).map((item) => item.message), [
+    '<card> 的 capture-catch:tap 已弃用：组件', '<card> 的 tap 已弃用：普通属性', '<other> 的 catchtap 已弃用：全局',
+  ]);
+});
+
 /** 各测试使用真实未保存快照和依赖修订，不读取或修改业务工程。 */
 function fixture(source: string, files: Record<string, string> = {}, settings = { customData: ['components.html-data.json'], sdkVersion: '' }) {
   const root = 'file:///metadata/';

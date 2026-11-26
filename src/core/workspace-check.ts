@@ -73,7 +73,8 @@ export async function checkWorkspace(reader: WorkspaceReader, supplied: readonly
       if (before !== undefined && before !== revision) addIssue({ uri, message: '检查期间共享依赖发生变化，结果包含不同时间的快照。' });
       if (before === undefined) dependencies.set(uri, revision);
     }
-    const position = positions(snapshot.text);
+    // 只有实际写入报告的诊断需要把偏移换成行列。
+    let position: ReturnType<typeof positions> | undefined;
     const seen = new Set<string>();
     for (const { provider, items } of ready) for (const item of items) {
       if (options.severities?.length && !options.severities.includes(item.severity) || options.codes?.length && !options.codes.includes(item.code ?? '')) continue;
@@ -83,6 +84,7 @@ export async function checkWorkspace(reader: WorkspaceReader, supplied: readonly
       if (findings.length >= maxFindings) { full = true; break; }
       const start = Math.max(0, Math.min(snapshot.text.length, Number.isFinite(item.range.start) ? item.range.start : 0));
       const range: TextRange = { start, end: Math.max(start, Math.min(snapshot.text.length, Number.isFinite(item.range.end) ? item.range.end : start)) };
+      position ??= positions(snapshot.text);
       findings.push({ ...item, range, uri: file.uri, provider: provider.id, source: provider.name, position: { start: position(range.start), end: position(range.end) } });
     }
     checked++; options.progress?.(checked, Math.min(files.length, maxFiles), file);

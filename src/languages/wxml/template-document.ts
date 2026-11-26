@@ -1,6 +1,6 @@
 import type { TextRange } from '../../api';
 import { bindingsAt, interpolation } from './expression';
-import { readTag, sharedReadTag, skipExpression } from './parser';
+import { createTagReader, readTag, skipExpression } from './parser';
 import type { TagToken } from './parser';
 
 /** 模板节点记录完整范围，用于隔离命名模板与循环作用域。 */
@@ -13,8 +13,12 @@ export interface TemplateNode {
 const nodeCache = new Map<string, TemplateNode[]>();
 let nodeCharacters = 0;
 
+/** 仅索引会引入循环或命名模板作用域的节点，父指针指向最近的外层作用域。 */
+interface ScopeNode { readonly node: TemplateNode; readonly named: boolean; readonly parent: ScopeNode | undefined }
+let scopeIndexes = new WeakMap<readonly TemplateNode[], readonly ScopeNode[]>();
+
 /** 卸载时同步释放节点快照。 */
-export function clearTemplateNodeCache(): void { nodeCache.clear(); nodeCharacters = 0; }
+export function clearTemplateNodeCache(): void { nodeCache.clear(); nodeCharacters = 0; scopeIndexes = new WeakMap(); }
 
 /** 注释、CDATA 和处理指令中的标签不参与模板结构。 */
 function afterSection(text: string, content: number, terminator: string): number {
@@ -30,6 +34,7 @@ function collectNodes(text: string, linksOnly: boolean): TemplateNode[] {
   // 引号内的插值可能包含引号或尖括号，复杂标签交给完整词法器。
   const simpleEnd = /(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"{]*"|'[^'{]*'|[^"'{}\s<>/=]+))?)*\s*(?:\/\s*)?>/y;
   const wxsEnd = /<\/wxs(?=[\s>])/g;
+  let read: ReturnType<typeof createTagReader> | undefined = linksOnly ? (start) => readTag(text, start) : undefined;
   let cursor = 0;
   while (cursor < text.length) {
     starts.lastIndex = cursor;
@@ -49,7 +54,11 @@ function collectNodes(text: string, linksOnly: boolean): TemplateNode[] {
     simpleEnd.lastIndex = start + (closing ? 2 : 1) + name.length;
     let tag: TagToken | undefined;
     if (!keep && simpleEnd.test(text)) cursor = simpleEnd.lastIndex;
-    else { tag = linksOnly ? readTag(text, start) : sharedReadTag(text, start); cursor = Math.max(start + 1, tag.end); }
+    else {
+      read ??= createTagReader(text);
+      tag = read(start);
+      cursor = Math.max(start + 1, tag.end);
+    }
     if (closing) {
       let index = stack.length - 1;
       while (index >= 0 && stack[index]!.name !== name) index--;
@@ -101,16 +110,48 @@ export function attribute(text: string, node: TemplateNode, name: string): strin
   return value.includes('{{') ? undefined : value.trim();
 }
 
-/** 找到当前位置所属的命名模板；顶层内容返回空值。 */
+/** 节点按源码顺序组成嵌套区间，索引与已完成配对的节点快照一同回收。 */
+function scopeAt(text: string, nodes: readonly TemplateNode[], offset: number): ScopeNode | undefined {
+  let scopes = scopeIndexes.get(nodes);
+  if (!scopes) {
+    const entries: ScopeNode[] = [];
+    let parent: ScopeNode | undefined;
+    for (const node of nodes) {
+      const named = node.tag.name === 'template' && attribute(text, node, 'name') !== undefined;
+      if (!named && !node.tag.attributes.some((item) => item.name === 'wx:for' && item.valueRange)) continue;
+      while (parent && parent.node.end <= node.tag.start) parent = parent.parent;
+      parent = { node, named, parent };
+      entries.push(parent);
+    }
+    scopeIndexes.set(nodes, entries);
+    scopes = entries;
+  }
+  let low = 0, high = scopes.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (scopes[middle]!.node.tag.start <= offset) low = middle + 1; else high = middle;
+  }
+  let current = scopes[low - 1];
+  while (current && current.node.end <= offset) current = current.parent;
+  return current;
+}
+
+/** 命名模板从开始标签结束处隔离作用域，标签自身的属性仍在外层。 */
 export function ownerAt(text: string, nodes: readonly TemplateNode[], offset: number): TemplateNode | undefined {
-  return nodes.filter((node) => node.tag.name === 'template' && attribute(text, node, 'name') !== undefined && offset >= node.tag.end && offset < node.end).at(-1);
+  for (let current = scopeAt(text, nodes, offset); current; current = current.parent) {
+    if (current.named && offset >= current.node.tag.end) return current.node;
+  }
+  return undefined;
 }
 
 /** 只保留当前命名模板内部的循环，避免定义位置的外层循环泄漏。 */
 export function localBindings(text: string, nodes: readonly TemplateNode[], offset: number) {
-  const owner = ownerAt(text, nodes, offset);
-  const tags = nodes.filter((node) => node.tag.start <= offset && offset < node.end && (!owner || node.tag.start >= owner.tag.start)).map((node) => node.tag);
-  return bindingsAt(text, tags, offset);
+  const tags: TagToken[] = [];
+  for (let current = scopeAt(text, nodes, offset); current; current = current.parent) {
+    tags.push(current.node.tag);
+    if (current.named && offset >= current.node.tag.end) break;
+  }
+  return bindingsAt(text, tags.reverse(), offset);
 }
 
 /** 读取 template data 的表达式文本和在调用文件中的原始范围。 */

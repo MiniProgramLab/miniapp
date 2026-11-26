@@ -5,6 +5,33 @@ import { createWorkspaceRevisions } from '../src/core/workspace-revisions';
 import { createComponentScriptResolver } from '../src/languages/typescript';
 import { ScriptProject } from '../src/languages/typescript/project';
 import { createComponentResolver } from '../src/languages/wxml';
+import { createComponentCache } from '../src/languages/wxml/component-cache';
+
+test('连续编辑使用的组件快照按实际持有的依赖清单计量', async () => {
+  const reader: WorkspaceReader = { root: () => undefined, read: async () => undefined, revision: () => '0' };
+  const cancellation = { isCancellationRequested: false };
+  /** 模拟多组件页面连续两轮相同的查询，分别覆盖共享清单和独立清单。 */
+  async function countBuilds(shared: boolean): Promise<number> {
+    const cache = createComponentCache(reader);
+    let builds = 0;
+    for (let round = 0; round < 2; round++) {
+      for (let component = 0; component < 35; component++) {
+        await cache.provide(String(component), cancellation, async () => {
+          builds++;
+          const dependencies = Array.from({ length: 400 }, (_, index) => ({
+            uri: `file:///workspace/packages/miniprogram/components/component-${component}/dependencies/source-${index}.ts`, revision: '0',
+          }));
+          const own = shared ? dependencies : dependencies.map((item) => ({ ...item, uri: item.uri + 'x' }));
+          const info = { complete: true, description: '', definitions: [], properties: [], registrations: {}, dependencies: own };
+          return { info, dependencies };
+        });
+      }
+    }
+    return builds;
+  }
+  assert.equal(await countBuilds(true), 35, '共享的依赖清单只占一份预算，第二轮应全部复用');
+  assert.equal(await countBuilds(false), 70, '独立清单仍须分别计量，超过总预算的条目按访问顺序淘汰');
+});
 
 /** 等价 reader 包装共享修订域，独立调用者保留自己的取消状态。 */
 test('不同 reader 包装合并同一类型图，取消首个请求不会中断其他请求', async () => {

@@ -38,6 +38,7 @@ const options = {
   target: 'node20',
   external: ['vscode'],
   plugins: [createCompilerPlugin()],
+  minifyWhitespace: true,
   sourcemap: true,
   sourcesContent: true,
   logLevel: 'info',

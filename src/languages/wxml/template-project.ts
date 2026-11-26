@@ -1,6 +1,7 @@
 import type { Cancellation, LanguageRequest, LanguageResult, NavigationStep, ProjectFileResolver, ProjectPathQuery, ScriptDefinitionResolver, TemplateContext, TemplateExpression, TemplateScope, WorkspaceDependency, WorkspaceReader, WorkspaceText } from '../../api';
 import { attribute, localBindings, ownerAt, templateData, templateLinks, templateNodes } from './template-document';
 import type { TemplateNode } from './template-document';
+import { nameDiagnosticBatchSize } from './checks';
 
 /** 工作区反向模板索引的读取预算。 */
 export interface TemplateOptions {
@@ -574,15 +575,15 @@ export function createTemplateResolver(reader: WorkspaceReader, scripts: ScriptD
     return checked.value;
   }
   /** 按位置区分页面与具名模板，整次检查共用页面上下文结论。 */
-  function contextualBatch<T>(check: (request: LanguageRequest, expressions: readonly TemplateExpression[]) => LanguageResult<readonly (T | undefined)[]>) {
+  function contextualBatch<T>(check: (request: LanguageRequest, expressions: readonly TemplateExpression[]) => LanguageResult<readonly (T | undefined)[]>, size: number) {
     return async (request: LanguageRequest, expressions: readonly TemplateExpression[]): Promise<readonly (T | undefined)[]> => {
       if (!expressions.length || request.cancellation.isCancellationRequested) return [];
       const nodes = templateNodes(request.document.text);
       const results = Array<T | undefined>(expressions.length);
       let hasContext: boolean | undefined;
-      for (let start = 0; start < expressions.length; start += 32) {
+      for (let start = 0; start < expressions.length; start += size) {
         if (request.cancellation.isCancellationRequested) return [];
-        const group = expressions.slice(start, start + 32);
+        const group = expressions.slice(start, start + size);
         const local = group.map((expression) => !ownerAt(request.document.text, nodes, expression.range.start));
         const direct = group.filter((_, index) => local[index]);
         const checked = direct.length ? await check(request, direct) : [];
@@ -602,12 +603,16 @@ export function createTemplateResolver(reader: WorkspaceReader, scripts: ScriptD
           positions.push(start + index);
         }
         if (!inherited.length) continue;
-        const project = new TemplateProject(reader, request, options(request.document.uri));
-        const prepared = await project.expressions(inherited);
-        if (prepared.length !== inherited.length || !project.current()) return [];
-        const resolved = await check(request, prepared);
-        if (resolved.length !== inherited.length || !project.current()) return [];
-        positions.forEach((position, index) => { results[position] = resolved[index]; });
+        // 具名模板可涉及多个页面和各自配置，沿用原先的跨文件查询批量。
+        for (let offset = 0; offset < inherited.length; offset += 32) {
+          const expressions = inherited.slice(offset, offset + 32);
+          const project = new TemplateProject(reader, request, options(request.document.uri));
+          const prepared = await project.expressions(expressions);
+          if (prepared.length !== expressions.length || !project.current()) return [];
+          const resolved = await check(request, prepared);
+          if (resolved.length !== expressions.length || !project.current()) return [];
+          resolved.forEach((value, index) => { results[positions[offset + index]!] = value; });
+        }
       }
       return request.cancellation.isCancellationRequested ? [] : results;
     };
@@ -647,8 +652,8 @@ export function createTemplateResolver(reader: WorkspaceReader, scripts: ScriptD
       return scripts.analyze(request, await new TemplateProject(reader, request, options(request.document.uri)).expression(expression));
     },
     /** 名称诊断和组件参数按相同的模板调用关系分批解析。 */
-    ...(scripts.diagnoseExpressions ? { diagnoseExpressions: contextualBatch(scripts.diagnoseExpressions.bind(scripts)) } : {}),
-    ...(scripts.expressionTypes ? { expressionTypes: contextualBatch(scripts.expressionTypes.bind(scripts)) } : {}),
+    ...(scripts.diagnoseExpressions ? { diagnoseExpressions: contextualBatch(scripts.diagnoseExpressions.bind(scripts), nameDiagnosticBatchSize) } : {}),
+    ...(scripts.expressionTypes ? { expressionTypes: contextualBatch(scripts.expressionTypes.bind(scripts), 32) } : {}),
     /** 普通页面优先直接补全，具名模板和独立片段沿实际调用图传递作用域。 */
     async complete(request, expression) {
       if (request.cancellation.isCancellationRequested || !scripts.complete) return [];

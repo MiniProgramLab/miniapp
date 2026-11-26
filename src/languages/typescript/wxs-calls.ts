@@ -74,12 +74,14 @@ function contracts(values: Values, call: ts.CallExpression, roots?: ReadonlyMap<
 }
 
 /** 内联脚本和模板表达式保留不同的偏移基准与模块作用域。 */
-function source(reader: WorkspaceReader, request: LanguageRequest, expression?: TemplateExpression) {
+function source(reader: WorkspaceReader, request: LanguageRequest, expression?: TemplateExpression, callsOnly = false) {
   const inline = expression?.modules?.find((module) => module.inline && request.offset >= module.inline.range.start && request.offset < module.inline.range.end);
   const template = !!expression && !inline;
   const base = template ? expression!.range.start - (expression!.objectLiteral ? 2 : 1) : inline?.inline?.range.start ?? 0;
   const text = template ? expression!.objectLiteral ? `{${expression!.text}}` : expression!.text : inline?.inline?.text ?? request.document.text;
   if (text.length > 2_000_000) { reader.navigation?.record({ code: 'budget', message: 'WXS 调用输入超过两百万字符上限，未解析。', uri: request.document.uri }); return undefined; }
+  // 普通模板表达式没有左括号就没有参数调用，追踪模式仍核对遍历预算。
+  if (callsOnly && template && !reader.navigation?.active && !text.includes('(')) return undefined;
   const tree = template ? parse(text) : syntaxSource(request.document.uri, text, ts.ScriptKind.JS);
   return { inline, template, base, tree, offset: request.offset - base };
 }
@@ -105,7 +107,7 @@ export async function signatureWxs(reader: WorkspaceReader, request: LanguageReq
 /** 调用检查使用完整表达式，多个导出分支只有共同不兼容时才报告。 */
 export async function checkWxsCalls(reader: WorkspaceReader, request: LanguageRequest, expression: TemplateExpression | undefined, options: ScriptOptions, argumentType?: (argument: ts.Expression) => SemanticType): Promise<Diagnostic[]> {
   if (request.cancellation.isCancellationRequested || expression?.event) return [];
-  const parsed = source(reader, request, expression), result: Diagnostic[] = [];
+  const parsed = source(reader, request, expression, true), result: Diagnostic[] = [];
   if (!parsed) return result;
   const contexts = new Map<ScriptModule | undefined, ReturnType<typeof createWxsContext>>();
   const pending: ts.Node[] = [parsed.tree];

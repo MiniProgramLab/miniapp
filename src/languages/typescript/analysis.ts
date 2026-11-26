@@ -120,10 +120,17 @@ function pageUpdateSummary(project: ScriptProject, values: Values, registrations
 }
 
 /** 批量诊断沿用单点分析规则，按需计算修复和表达式类型。 */
-export function analyzeTemplate(project: ScriptProject, request: LanguageRequest, expression: TemplateExpression, scopes: readonly TemplateScope[] | undefined, context: Awaited<ReturnType<typeof queryContext>>, diagnosticsOnly: boolean, includeType = !diagnosticsOnly): ExpressionInfo | undefined {
+export function analyzeTemplate(project: ScriptProject, request: LanguageRequest, expression: TemplateExpression, scopes: readonly TemplateScope[] | undefined, context: Awaited<ReturnType<typeof queryContext>>, diagnosticsOnly: boolean, includeType = !diagnosticsOnly, reuseClean = false): ExpressionInfo | undefined {
   if (!context || !context.registrations.length || context.values.exhausted || project.exhausted || project.cancelled) return undefined;
   const { values, roots } = context;
-  const { openScope, updated } = pageUpdateSummary(project, values, context.registrations);
+  const key = reuseClean && !scopes && !expression.contexts && !expression.bindings.length && expression.text.length <= 512
+    && (expression.event || !expression.modules?.length || !expression.text.includes('('))
+    ? JSON.stringify([expression.text, !!expression.event, !!expression.objectLiteral, expression.event ? [] : expression.modules?.map((module) => module.name) ?? []]) : undefined;
+  const clean = key && key.length <= 1024 ? cleanExpressions(context.program.program) : undefined;
+  const reused = key && clean?.get(key);
+  if (typeof reused === 'number' && values.reuseSteps(reused)) return { type: { kind: 'unknown', display: 'unknown' }, diagnostics: [], actions: [] };
+  const before = values.resolutionSteps;
+  let updates: ReturnType<typeof pageUpdateSummary> | undefined;
   const prefix = expression.objectLiteral ? 2 : 1;
   const source = parse(expression.objectLiteral ? `{${expression.text}}` : expression.text);
   if ((source as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics?.length) return undefined;
@@ -147,11 +154,14 @@ export function analyzeTemplate(project: ScriptProject, request: LanguageRequest
     if (project.cancelled) return;
     if (ts.isPropertyAccessExpression(node)) {
       visit(node.expression);
+      if (!ts.isIdentifier(node.name)) return;
       const parents = evaluate(node.expression, roots, values);
       // 成员存在性只读取名称，避免为每条诊断展开对象全部字段的类型与声明。
-      const names = ts.isIdentifier(node.name) ? new Set([node.name.text]) : undefined;
-      const fields = parents.map((item) => values.fields(item, new Set(), names, false));
-      const known = parents.length && parents.every((item) => {
+      const names = new Set([node.name.text]);
+      const found = parents.some((item) => values.fields(item, new Set(), names, false).has(node.name.text));
+      // 已有候选声明就不会报告缺失。仅在全部分支缺少该字段时检查开放类型和索引签名。
+      if (found || !parents.length) return;
+      const known = parents.every((item) => {
         if (item.members) return true;
         const resolved = values.resolve(item);
         return resolved.length && resolved.every((value) => {
@@ -159,16 +169,20 @@ export function analyzeTemplate(project: ScriptProject, request: LanguageRequest
           return !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.TypeParameter)) && !values.checker.getIndexTypeOfType(type, ts.IndexKind.String);
         });
       });
-      if (known && ts.isIdentifier(node.name) && fields.every((field) => !field.has(node.name.text))) {
+      if (known) {
         missing(node.name, () => [...new Set(parents.flatMap((item) => [...values.fields(item, new Set(), undefined, false).keys()]))], true);
       }
       return;
     }
     if (ts.isPropertyAssignment(node)) { visit(node.initializer); return; }
     if (ts.isIdentifier(node)) {
-      const passed = scopes?.some((scope) => scope.data);
-      if (!roots.has(node.text) && !expression.modules?.some((module) => module.name === node.text) && !['undefined', 'NaN', 'Infinity'].includes(node.text)
-        && (!openScope || passed) && (expression.event || passed || !updated.has(node.text))) missing(node, () => [...roots.keys()]);
+      if (roots.has(node.text) || expression.modules?.some((module) => module.name === node.text) || ['undefined', 'NaN', 'Infinity'].includes(node.text)) return;
+      if (!scopes?.some((scope) => scope.data)) {
+        // 静态根和显式传参无需遍历页面方法；只有未声明根可能受 setData 写入影响。
+        updates ??= pageUpdateSummary(project, values, context.registrations);
+        if (updates.openScope || !expression.event && updates.updated.has(node.text)) return;
+      }
+      missing(node, () => [...roots.keys()]);
       return;
     }
     if (ts.isFunctionLike(node)) return;
@@ -177,12 +191,26 @@ export function analyzeTemplate(project: ScriptProject, request: LanguageRequest
   const statement = source.statements[0];
   const node = statement && ts.isExpressionStatement(statement) ? statement.expression : undefined;
   if (node) visit(node);
-  // WXS 参数检查继续沿用同一求值预算。
-  const type = node && (includeType || expression.event || expression.modules?.length) ? valueType(values, evaluate(node, roots, values)) : { kind: 'unknown' as const, display: 'unknown' };
+  // 仅有模块声明的普通插值无需计算最终类型，实际 WXS 调用继续沿用原求值预算。
+  const type = node && (includeType || expression.event || expression.modules?.length && expression.text.includes('(')) ? valueType(values, evaluate(node, roots, values)) : { kind: 'unknown' as const, display: 'unknown' };
   /** 已存在的标量或对象字段不能充当处理函数，未知类型和通用 Function 保持兼容。 */
   const nonCallable = (type: SemanticType): boolean => type.alternatives ? type.alternatives.every(nonCallable) : type.kind !== 'unknown' && type.kind !== 'function' && type.display !== 'Function';
   if (expression.event && !diagnostics.length && nonCallable(type)) {
     diagnostics.push({ range: expression.range, message: `${expression.text.trim()} 的类型为 ${type.display}，不能作为事件处理方法。`, severity: 'warning', code: 'invalid-handler' });
   }
+  if (key && clean && node && !diagnostics.length && !values.exhausted && !project.cancelled) {
+    clean.set(key, values.resolutionSteps - before);
+    if (clean.size > 512) clean.delete(clean.keys().next().value!);
+  }
   return { type, diagnostics, actions };
+}
+
+/** 只复用已通过的普通页面名称检查，保留错误的即时坐标与脚本 Program 隔离。 */
+const cleanByProgram = new WeakMap<ts.Program, Map<string, number>>();
+
+/** 快照回收时同时释放短表达式结论，当前批次仍按原预算计费。 */
+function cleanExpressions(program: ts.Program): Map<string, number> {
+  let cache = cleanByProgram.get(program);
+  if (!cache) { cache = new Map(); cleanByProgram.set(program, cache); }
+  return cache;
 }

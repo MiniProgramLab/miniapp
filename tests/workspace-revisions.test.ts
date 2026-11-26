@@ -61,8 +61,13 @@ test('实际脚本图在无关文件修改后复用，缺失目录创建后重�
 
 test('大型工程的一万多个探测保持修订稳定，超过有界容量才整体回收', () => {
   let resets = 0;
-  const revisions = createWorkspaceRevisions(() => { resets++; });
   const root = 'file:///large-workspace/';
+  const resetPath = root + 'probe-65535.ts';
+  const revisions = createWorkspaceRevisions(() => {
+    resets++;
+    // 监听方可在容量重置通知中按另一种 URI 写法观察同一资源。
+    revisions.revision(resetPath + '/');
+  });
   const first = revisions.revision(root);
   for (let index = 0; index < 15000; index++) revisions.revision(root + 'probe-' + index + '.ts');
   assert.equal(revisions.revision(root), first);
@@ -70,6 +75,10 @@ test('大型工程的一万多个探测保持修订稳定，超过有界容量�
   for (let index = 15000; index < 66000; index++) revisions.revision(root + 'probe-' + index + '.ts');
   assert.notEqual(revisions.revision(root), first);
   assert.equal(resets, 1);
+  const before = revisions.revision(resetPath + '/');
+  revisions.changed(resetPath);
+  assert.notEqual(revisions.revision(resetPath + '/'), before);
+  assert.equal(revisions.revision(resetPath), revisions.revision(resetPath + '/'));
 });
 
 test('嵌套工作树变化不失效外层发现，直接打开的工作树仍正常刷新', () => {

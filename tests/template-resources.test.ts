@@ -146,14 +146,51 @@ test('重复正向与负向引用共用读取，后续创建或删除资源会�
 
 test('远程工作区别名沿注入解析器定位，单次检查只创建一个路径上下文', async () => {
   const graph = fixture('<include src="@views/card"/><include src="@views/card"/>', { 'actual/card.wxml': '<view/>' }, 'vscode-remote://ssh-remote+demo/project%20space/');
-  let contexts = 0;
+  let contexts = 0, queries = 0;
   const reader: WorkspaceReader = { ...graph.reader, fileResolver: () => {
     contexts++;
-    return { candidates: async () => [new URL('actual/card.wxml', graph.reader.root(graph.request.document.uri)!).href] };
+    return { candidates: async () => { queries++; return [new URL('actual/card.wxml', graph.reader.root(graph.request.document.uri)!).href]; } };
   } };
   assert.deepEqual(await templateFileDiagnostics(graph.request, reader), []);
   assert.equal(contexts, 1);
+  assert.equal(queries, 1);
   assert.equal([...graph.reads.values()].reduce((sum, count) => sum + count, 0), 1);
+});
+
+test('批量资源检查跨批复用路径映射，按原标签类型和位置报告每一处缺失', async () => {
+  const aliases = Array.from({ length: 80 }, (_, index) => '@parts/' + index);
+  const includes = aliases.map((alias) => `<include src="${alias}"/>`).join('');
+  const graph = fixture(includes + includes + '<wxs src="@parts/0"/>', { 'target/0.wxml': '' });
+  const batches: string[][] = [];
+  const reader: WorkspaceReader = { ...graph.reader, fileResolver: () => ({
+    candidates: async () => assert.fail('已返回的批量映射不应重复查询'),
+    candidatesBatch: async (queries, kind) => {
+      assert.equal(kind, 'component');
+      assert.ok(queries.every((query) => query.from === graph.request.document.uri));
+      batches.push(queries.map((query) => query.reference));
+      return queries.map((query) => [new URL(query.reference.replace('@parts/', 'target/'), graph.request.document.uri).href]);
+    },
+  }) };
+  const findings = await templateFileDiagnostics(graph.request, reader);
+  assert.deepEqual(batches.flat(), aliases);
+  assert.ok(batches.length > 1 && batches.length < aliases.length);
+  const expected = [...graph.request.document.text.matchAll(/src="([^"]+)"/g)]
+    .filter((match, index) => match[1] !== '@parts/0' || index === 160)
+    .map((match) => ({ start: match.index + 5, end: match.index + 5 + match[1]!.length }));
+  assert.deepEqual(findings.map((item) => item.range), expected);
+});
+
+test('等待批量候选时取消会放弃剩余批次和所有文件探测', async () => {
+  const graph = fixture(Array.from({ length: 100 }, (_, index) => `<include src="./${index}"/>`).join(''));
+  const cancellation = { isCancellationRequested: false };
+  let batches = 0;
+  const reader: WorkspaceReader = { ...graph.reader, fileResolver: () => ({
+    candidates: async () => assert.fail('取消后不应再查询单条路径'),
+    candidatesBatch: async () => { batches++; cancellation.isCancellationRequested = true; return []; },
+  }) };
+  assert.deepEqual(await templateFileDiagnostics({ ...graph.request, cancellation }, reader), []);
+  assert.equal(batches, 1);
+  assert.equal(graph.reads.size, 0);
 });
 
 test('资源检查在取消后丢弃结果，不继续生成部分诊断', async () => {

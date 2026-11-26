@@ -72,22 +72,30 @@ function nativeDefault(type: string): string {
   return ({ string: '""', number: '0', boolean: 'false', object: 'null', 'unknown[]': '[]' } as Readonly<Record<string, string>>)[primary ?? ''] ?? '未设置';
 }
 
+/** 未使用的参数只需要判断是否必填，仍按原声明顺序覆盖继承项。 */
+const requiredPropertyField = new Set(['required']);
+
 /** 静态提取参数，同时保留对象展开与 Behavior 中的实际字段位置。 */
-function properties(values: Values, project: ScriptProject, value: Value, seen = new Set<ts.Node>(), selected?: readonly string[]): Map<string, ComponentProperty> {
+function properties(values: Values, project: ScriptProject, value: Value, selected: ReadonlySet<string> | undefined, diagnostics: boolean, seen = new Set<ts.Node>()): Map<string, ComponentProperty> {
   const result = new Map<string, ComponentProperty>();
   for (const resolved of values.resolve(value)) {
     if (seen.has(resolved.node) || seen.size > 80 || project.cancelled) continue;
     const visited = new Set(seen).add(resolved.node);
     const fields = values.fields(resolved);
     for (const group of ['behaviors', 'mixins']) for (const list of fields.get(group) ?? []) for (const inherited of values.elements(list)) {
-      for (const [name, property] of properties(values, project, inherited, visited, selected)) result.set(name, property);
+      for (const [name, property] of properties(values, project, inherited, selected, diagnostics, visited)) result.set(name, property);
     }
     for (const group of ['properties', 'props']) for (const section of fields.get(group) ?? []) {
       for (const [name, declarations] of values.fields(section)) {
-        if (selected && !selected.includes(name)) continue;
+        if (!diagnostics && selected && !selected.has(name)) continue;
         const implementations = declarations.filter((item) => !item.node.getSourceFile().isDeclarationFile);
         if (!implementations.length) continue;
         const item = implementations[0]!;
+        if (diagnostics && !selected?.has(name)) {
+          const required = values.fields(item, new Set(), requiredPropertyField).get('required')?.some((entry) => render(values, entry) === 'true') ?? false;
+          result.set(name, { name, required, type: '', defaultValue: '', description: '', definitions: [] });
+          continue;
+        }
         const spec = values.fields(item);
         const defaults = spec.get('value') ?? spec.get('default');
         const declared = values.defaultTypes(defaults ?? []);
@@ -95,10 +103,10 @@ function properties(values: Values, project: ScriptProject, value: Value, seen =
           : [propertyType(values, spec.get('type')?.[0] ?? item), ...spec.get('optionalTypes')?.flatMap((entry) => values.elements(entry).map((type) => propertyType(values, type))) ?? []])].join(' | ');
         const alternatives = declared.map((type) => semanticType(values.checker, type, item.node));
         const valueType = alternatives.length === 1 ? alternatives[0]! : alternatives.length ? { kind: 'unknown' as const, display: type, alternatives } : propertySemanticType(values, spec.get('type')?.[0] ?? item, type);
-        const targets = implementations.map((entry) => location(entry.declaration ?? entry.node, project)).filter((entry): entry is ComponentLocation => !!entry);
-        result.set(name, { name, type, valueType, defaultValue: defaults?.length ? defaults.map((entry) => render(values, entry)).join(' | ') : nativeDefault(type),
+        const targets = diagnostics ? [] : implementations.map((entry) => location(entry.declaration ?? entry.node, project)).filter((entry): entry is ComponentLocation => !!entry);
+        result.set(name, { name, type, valueType, defaultValue: diagnostics ? '' : defaults?.length ? defaults.map((entry) => render(values, entry)).join(' | ') : nativeDefault(type),
           required: spec.get('required')?.some((entry) => render(values, entry) === 'true') ?? false,
-          description: implementations.map((entry) => documentation(entry.node)).filter(Boolean).join('\n'), definitions: targets });
+          description: diagnostics ? '' : implementations.map((entry) => documentation(entry.node)).filter(Boolean).join('\n'), definitions: targets });
       }
     }
   }
@@ -264,6 +272,10 @@ export function createComponentScriptResolver(reader: WorkspaceReader, options: 
       const cached = programMetadata.get(created.program)?.get(key);
       if (cached && !project.cancelled) return { ...cached.info, dependencies: project.dependencies };
       const values = new Values(created.program.getTypeChecker(), () => project.cancelled, (reference, from) => project.module(reference, from), project.adapters);
+      const diagnostics = includeInstance ? undefined : inspection.diagnostics;
+      const propertyNames = includeInstance ? undefined : diagnostics ? diagnostics.properties : inspection.properties;
+      const selectedProperties = propertyNames && new Set(propertyNames);
+      const selectedEvents = diagnostics && new Set(diagnostics.events);
       const definitions: ComponentLocation[] = [];
       const props = new Map<string, ComponentProperty>();
       const paths: Record<string, string> = {};
@@ -284,7 +296,7 @@ export function createComponentScriptResolver(reader: WorkspaceReader, options: 
       };
       if (inspection.registrations !== false) configs(created.entry);
       for (const registered of values.registration(created.entry)) {
-        if (inspection.events !== false) events.push(...componentEvents(values, project, registered));
+        if (inspection.events !== false && (!selectedEvents || selectedEvents.size)) events.push(...componentEvents(values, project, registered, selectedEvents));
         if (inspection.registrations !== false) Object.assign(paths, registrations(values, registered));
         const candidates = values.resolve(registered);
         kind ??= candidates.find((candidate) => candidate.registrationKind)?.registrationKind;
@@ -300,18 +312,25 @@ export function createComponentScriptResolver(reader: WorkspaceReader, options: 
             registrationComplete &&= components.complete;
           }
         }
-        const directCall = ts.isCallExpression(registered.node) && !!kind;
-        const target = directCall ? registered.node.expression : candidates[0]?.node;
-        const definition = target && location(target, project);
-        if (definition) definitions.push(definition);
-        description ||= registrationDocumentation(directCall ? registered.node : candidates[0]?.node ?? registered.node);
-        for (const candidate of candidates) for (const [name, property] of properties(values, project, candidate, new Set(), includeInstance ? undefined : inspection.properties)) props.set(name, property);
+        if (!diagnostics) {
+          const directCall = ts.isCallExpression(registered.node) && !!kind;
+          const target = directCall ? registered.node.expression : candidates[0]?.node;
+          const definition = target && location(target, project);
+          if (definition) definitions.push(definition);
+          description ||= registrationDocumentation(directCall ? registered.node : candidates[0]?.node ?? registered.node);
+        }
+        if (!diagnostics || selectedProperties) {
+          for (const candidate of candidates) for (const [name, property] of properties(values, project, candidate, selectedProperties, !!diagnostics)) props.set(name, property);
+        }
         if (includeInstance) {
           for (const member of instanceMembers(values, project, registered, [...props.values()])) members.set(member.path.join('.'), member);
           instanceOwners.push(...componentFunctions(values, registered).map((node) => location(node, project)).filter((item): item is ComponentLocation => !!item));
         }
       }
-      const info = { ...(kind ? { kind } : {}), complete: !project.exhausted && !values.exhausted, dependencies: project.dependencies, registrationComplete: !project.exhausted && !values.exhausted && registrationComplete, description, definitions, properties: [...props.values()], registrations: paths, events, ...(includeInstance ? { members: [...members.values()], instanceOwners } : {}) };
+      // 必填项在继承和注册分支全部合并后筛选，局部可选声明仍能覆盖继承的必填项。
+      const resolvedProperties = [...props.values()];
+      const selected = diagnostics ? resolvedProperties.filter((prop) => prop.required || selectedProperties?.has(prop.name)) : resolvedProperties;
+      const info = { ...(kind ? { kind } : {}), complete: !project.exhausted && !values.exhausted, dependencies: project.dependencies, registrationComplete: !project.exhausted && !values.exhausted && registrationComplete, description, definitions, properties: selected, registrations: paths, events, ...(includeInstance ? { members: [...members.values()], instanceOwners } : {}) };
       if (!project.cancelled) {
         const entries = programMetadata.get(created.program) ?? new Map();
         const weight = key.length + JSON.stringify(info).length;

@@ -24,7 +24,8 @@ function fixture(template: string, files: Record<string, string>, entry = 'src/p
   const hover = () => features.hover!.provide(request);
   /** 通过组合入口验证源码参数与内置补全的合并。 */
   const completions = () => features.completion!.provide(request);
-  return { definitions, hover, completions, request, documents, reads };
+  const diagnostics = () => features.diagnostics!.provide(request);
+  return { definitions, hover, completions, diagnostics, request, documents, reads };
 }
 
 /** 包含组件注释、参数默认值和具名插槽的共享实现。 */
@@ -33,6 +34,39 @@ const component = {
   'src/components/card/index.ts': `/** 展示用户信息的卡片。 */\nComponent({properties:{\n/** 卡片标题。 */\ntitleText:{type:String,value:'默认标题'},\n/** 是否高亮。 */\nactive:Boolean, count:Number, items:Array, profile:Object, anything:null},methods:{}});`,
   'src/components/card/index.wxml': `<!-- 卡片主体 -->\n<view><slot/><!-- 卡片头部内容。 -->\n<slot name="header"/><!-- 操作区说明。 -->\n<view><slot name="actions"/></view></view>`,
 };
+
+test('诊断合并同名标签的实际参数和事件，保留继承覆盖及各使用点的位置', async () => {
+  const template = '<my-card first="{{label}}" bind:change="onChange"/><my-card second="{{label}}" required-name="ok"/>';
+  const graph = fixture(template, {
+    ...component,
+    'src/pages/index.ts': 'Page({data:{label:"文案"},onChange(e:{detail:number}){}});',
+    'src/components/card/index.ts': `const inherited=Behavior({properties:{overridden:{type:String,required:true},requiredName:{type:String,required:true}}});
+      Component({behaviors:[inherited],properties:{overridden:{type:String,required:false},first:Number,second:Boolean,unused:Array},methods:{emit(){
+        this.triggerEvent('change',1);this.triggerEvent('change','文本');this.triggerEvent('unused',{value:[1,2,3]});
+      }}});`,
+  });
+  const result = await graph.diagnostics();
+  const relevant = result.filter((item) => item.code === 'missing-property' || item.code === 'property-type' || item.message.includes('事件 change'));
+  assert.deepEqual(relevant.map((item) => [item.code, template.slice(item.range.start, item.range.end)]), [
+    ['missing-property', 'my-card'], ['property-type', '{{label}}'], [undefined, 'onChange'], ['property-type', '{{label}}'],
+  ]);
+  assert.match(relevant[0]!.message, /requiredName/);
+  assert.match(relevant[1]!.message, /first 需要 number/);
+  assert.match(relevant[2]!.message, /1 \| "文本"/);
+  assert.match(relevant[3]!.message, /second 需要 boolean/);
+});
+
+test('空注册表仍报未注册标签，应用全局注册与内置标签同名时仍检查契约', async () => {
+  const template = '<view/><missing-card/>';
+  const files = {
+    'src/pages/index.json': '{}',
+    'src/components/card/index.ts': 'Component({properties:{title:{type:String,required:true}}});',
+  };
+  const codes = async (global: string) => (await fixture(template, { ...files, 'src/app.json': global }).diagnostics())
+    .map((item) => item.code).filter((code) => code === 'missing-property' || code === 'unregistered-component');
+  assert.deepEqual(await codes('{}'), ['unregistered-component']);
+  assert.deepEqual(await codes('{"usingComponents":{"view":"/components/card/index"}}'), ['missing-property', 'unregistered-component']);
+});
 
 test('组件值枚举读取 PropType 实际声明，不枚举未声明的宽泛 String 值', async () => {
   const files = { ...component, 'src/components/card/index.ts': `type PropType<T>=()=>T;Component({properties:{size:String as PropType<'small'|'large'>,count:Number}});` };
@@ -250,6 +284,17 @@ test('静态 include 中的插槽定位实际被包含的文件，循环包含�
   const context = fixture('<my-card><view slot="hea|der"/></my-card>', files);
   assert.equal((await context.definitions())[0]?.path, 'src/components/card/slots.wxml');
   assert.match((await context.hover())!.description, /共享头部/);
+});
+
+test('组件参数诊断不读取插槽引用，跳转仍跟随实际插槽定义', async () => {
+  const context = fixture('<my-card count="{{title}}"><view slot="hea|der"/></my-card>', {
+    ...component, 'src/pages/index.ts': "Page({data:{title:'标题'}});",
+    'src/components/card/index.wxml': '<include src="./slots.wxml"/>',
+    'src/components/card/slots.wxml': '<slot name="header"/>',
+  });
+  assert.ok((await context.diagnostics()).some((item) => item.code === 'property-type'));
+  assert.ok(!context.reads.includes('file:///workspace/src/components/card/slots.wxml'));
+  assert.equal((await context.definitions())[0]?.path, 'src/components/card/slots.wxml');
 });
 
 test('参数和插槽修改未保存时立即重新解析，保留草稿版本', async () => {

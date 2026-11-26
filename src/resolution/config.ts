@@ -446,17 +446,33 @@ function parseBuildConfig(text: string, filename: string, cwd: string, dependenc
 }
 
 /** 纯静态解析按完整输入缓存，目录查询不会反复分析同一构建文件。 */
-const buildCache = new Map<string, BuildPaths>();
+interface BuildSnapshot {
+  filename: string; cwd: string; text: string; dependencies: Map<string, string>; versions: Map<string, string>; paths: BuildPaths; weight: number;
+}
+const buildCache = new Set<BuildSnapshot>();
+
+/** 保留依赖枚举顺序，调用者原地修改传入的 Map 也能使旧结果失效。 */
+function sameEntries(snapshot: ReadonlyMap<string, string>, input: ReadonlyMap<string, string>): boolean {
+  if (snapshot.size !== input.size) return false;
+  const entries = snapshot.entries();
+  for (const [name, value] of input) {
+    const previous = entries.next().value!;
+    if (previous[0] !== name || previous[1] !== value) return false;
+  }
+  return true;
+}
 
 /** 文件、依赖文本与插件版本共同构成键，不依赖执行工程配置。 */
 export function inspectBuildConfig(text: string, filename: string, cwd: string, dependencies: ReadonlyMap<string, string> = new Map(), versions: ReadonlyMap<string, string> = new Map()): BuildPaths {
-  const key = JSON.stringify([filename, cwd, text, [...dependencies], [...versions]]);
-  const cached = buildCache.get(key);
-  if (cached) { buildCache.delete(key); buildCache.set(key, cached); return cached; }
+  for (const cached of buildCache) if (cached.filename === filename && cached.cwd === cwd && cached.text === text && sameEntries(cached.dependencies, dependencies) && sameEntries(cached.versions, versions)) {
+    buildCache.delete(cached); buildCache.add(cached); return cached.paths;
+  }
   const result = parseBuildConfig(text, filename, cwd, dependencies, versions);
-  if (key.length <= 2_000_000) {
-    buildCache.set(key, result);
-    while (buildCache.size > 8 || [...buildCache.keys()].reduce((sum, key) => sum + key.length, 0) > 2_000_000) buildCache.delete(buildCache.keys().next().value!);
+  // 只在写入时计算原有文本预算，命中时无需拷贝并转义整份配置。
+  const weight = JSON.stringify([filename, cwd, text, [...dependencies], [...versions]]).length;
+  if (weight <= 2_000_000) {
+    buildCache.add({ filename, cwd, text, dependencies: new Map(dependencies), versions: new Map(versions), paths: result, weight });
+    while (buildCache.size > 8 || [...buildCache].reduce((sum, item) => sum + item.weight, 0) > 2_000_000) buildCache.delete(buildCache.values().next().value!);
   }
   return result;
 }

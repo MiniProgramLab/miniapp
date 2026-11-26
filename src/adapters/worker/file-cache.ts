@@ -1,4 +1,4 @@
-import type { WorkspaceDependency, WorkspaceDirectoryEntry, WorkspacePathSnapshot } from '../../api';
+import type { WorkspaceDependency, WorkspaceDirectoryEntry, WorkspacePathSnapshot, WorkspaceText } from '../../api';
 import type { ComputeRead } from '../../compute-protocol';
 
 /** 文件快照保留读取前依赖，目录和阴性结果使用相同的版本校验。 */
@@ -91,9 +91,12 @@ export function createWorkerFileCache(host: FileCacheHost) {
   function lookup(uri: string): WorkspacePathSnapshot | undefined {
     let snapshot: WorkerFileSnapshot | undefined, kind: WorkspacePathSnapshot['kind'] | undefined;
     const document = entries.get(keyFor('read', [uri]));
+    if (document && valid(document.snapshot) && document.snapshot.value !== undefined) {
+      for (const item of document.snapshot.dependencies) host.observe(item.uri);
+      return { kind: 'file', dependencies: document.snapshot.dependencies, document: document.snapshot.value as WorkspaceText };
+    }
     const directory = entries.get(keyFor('directory', [uri]));
-    if (document && valid(document.snapshot) && document.snapshot.value !== undefined) { snapshot = document.snapshot; kind = 'file'; }
-    else if (directory && valid(directory.snapshot) && directory.snapshot.value === true) { snapshot = directory.snapshot; kind = 'directory'; }
+    if (directory && valid(directory.snapshot) && directory.snapshot.value === true) { snapshot = directory.snapshot; kind = 'directory'; }
     else {
       snapshot = missingParent(uri);
       if (snapshot) kind = 'missing';

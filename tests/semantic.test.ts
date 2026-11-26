@@ -3,6 +3,7 @@ import test from 'node:test';
 import ts from 'typescript';
 import type { LanguageRequest, TextEdit, WorkspaceReader } from '../src/api';
 import type { ScriptOptions } from '../src/languages/typescript/project';
+import { semanticType } from '../src/languages/typescript/semantic-types';
 import { createComponentScriptResolver, createScriptResolver, createWxsPlugin } from '../src/languages/typescript';
 import { createComponentResolver, createDatasetFeatures, createInstanceFeatures, createRenameFeatures, createTemplateResolver, createWxmlPlugin } from '../src/languages/wxml';
 
@@ -492,6 +493,23 @@ test('模板诊断定位名称和成员拼写，原生快速修复只修改对�
   const edit = actions[0]!.edits[0]!;
   assert.equal(graph.request.document.text.slice(edit.range.start, edit.range.end), 'nmae');
   assert.equal(edit.newText, 'name');
+});
+
+test('成员诊断保留联合分支和开放索引，动态更新仍只抑制未声明根', async () => {
+  const graph = fixture({
+    'page.ts': `declare const flag: boolean; Page({data:{model:flag ? {title:'甲'} : {other:1}, dynamic:{} as {[key:string]:number}},update(value){this.setData(value)}});`,
+    'page.wxml': '{{model.title}} {{model.absent}} {{dynamic.anyName}} {{runtimeRoot}}',
+  });
+  const diagnostics = await graph.features.diagnostics!.provide(graph.request);
+  assert.deepEqual(diagnostics.map((item) => [item.code, graph.request.document.text.slice(item.range.start, item.range.end)]), [['unknown-member', 'absent']]);
+});
+
+test('类型投影保留编译器布尔联合的字面量分支', () => {
+  const checker = ts.createProgram([], { noLib: true }).getTypeChecker();
+  const source = ts.createSourceFile('boolean.ts', '', ts.ScriptTarget.Latest);
+  const projected = semanticType(checker, checker.getBooleanType(), source);
+  assert.equal(projected.display, 'boolean');
+  assert.deepEqual(new Set(projected.alternatives?.map((type) => type.literal)), new Set([true, false]));
 });
 
 test('创建处理方法保留已有字段与注释，Page、Component、JS 和换行格式均可解析', async () => {

@@ -1,3 +1,5 @@
+import { tokenAt } from './lexer';
+import { styleSymbols } from './symbol-index';
 import type { TextRange } from '../../api';
 import type { Scope, StyleIndex, StyleSymbol, Token } from './types';
 
@@ -12,17 +14,6 @@ export interface StyleDeclaration {
   readonly defaultValue?: boolean;
   /** 引用之前存在条件写入，声明中的字面量不能作为确定结果。 */
   readonly uncertain?: true;
-}
-
-/** 二分定位复用词元，避免每个变量引用都从文件开头扫描。 */
-export function tokenAt(tokens: readonly Token[], offset: number): number {
-  let low = 0, high = tokens.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if (tokens[middle]!.start < offset) low = middle + 1;
-    else high = middle;
-  }
-  return low;
 }
 
 /** 只在当前括号层级切分参数，字符串及插值保持完整。 */
@@ -107,8 +98,8 @@ export function conditionalDeclaration(declaration: StyleDeclaration): boolean {
 
 /** 条件块可能修改外层变量，离开条件块后也不能宣称旧值确定。 */
 export function uncertainAssignment(declaration: StyleDeclaration, offset: number): boolean {
-  return declaration.index.symbols.some((symbol) => {
-    if (symbol.kind !== 'variable' || symbol.name !== declaration.symbol.name || symbol.range.start <= declaration.symbol.range.start || symbol.range.start > offset) return false;
+  return styleSymbols(declaration.index, 'variable', declaration.symbol.name).some((symbol) => {
+    if (symbol.range.start <= declaration.symbol.range.start || symbol.range.start > offset) return false;
     const outer = conditionalParent(declaration.index, symbol.declarationScope ?? symbol.scope);
     return outer !== undefined && outer.start <= offset && offset <= outer.end;
   });

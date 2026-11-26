@@ -26,17 +26,19 @@ function compareVersions(left, right) {
   return 0;
 }
 
-/** 按提交类型组织中文条目，自动日志回写不会进入下一版变更说明。 */
+/** 按提交类型组织中文条目，过滤版本发布和自动日志回写。 */
 function changes(output, repository) {
   const groups = new Map();
   const records = output.split('\0');
   for (let index = 0; index + 1 < records.length; index += 2) {
     const hash = records[index];
     const subject = records[index + 1];
-    if (/^chore: 更新变更日志至 v\d+\.\d+\.\d+$/.test(subject)) continue;
     const match = /^(\w+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/.exec(subject);
+    // 混合提交保留实际改动，纯发版提交不生成展示条目。
+    const title = (match?.[4] ?? subject).replace(/\s*(?:并|[，,])\s*发布\s*v?\d+\.\d+\.\d+\s*版本[。！!]?$/u, '');
+    if (/^(?:发布\s*v?\d+\.\d+\.\d+\s*版本|更新变更日志至\s*v?\d+\.\d+\.\d+)[。！!]?$/u.test(title)) continue;
     const category = categories.find(([type]) => type === match?.[1])?.[1] ?? '其他更改';
-    const description = match ? `${match[2] ? `${match[2]}：` : ''}${match[4]}${match[3] ? '（破坏性变更）' : ''}` : subject || '未填写说明的提交';
+    const description = match ? `${match[2] ? `${match[2]}：` : ''}${title}${match[3] ? '（破坏性变更）' : ''}` : title || '未填写说明的提交';
     const entries = groups.get(category) ?? [];
     entries.push(`- ${escape(description)}（[${hash.slice(0, 7)}](${repository}/commit/${hash})）`);
     groups.set(category, entries);

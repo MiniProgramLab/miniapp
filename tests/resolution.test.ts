@@ -6,6 +6,7 @@ import { createComponentScriptResolver, createScriptNavigationPlugin, createScri
 import { createComponentResolver, createWxmlPlugin } from '../src/languages/wxml';
 import { createCssModule } from '../src/languages/css';
 import { buildConfigSource, inspectBuildConfig } from '../src/resolution/config';
+import { createDependencyTracking } from '../src/adapters/vscode/dependency-tracking';
 
 /** 为真实提供器建立多种项目结构，所有文件均保留可检查的原始位置。 */
 function fixture(files: Record<string, string>, entry = 'src/pages/index.wxml') {
@@ -282,4 +283,26 @@ test('复用构建入口语法树时仍按当前导入配置文本求值', () =>
   const updated = new Map([[shared, 'export default {resolve:{alias:{"@app":"./two"}}};']]);
   assert.deepEqual(inspectBuildConfig(text, filename, '/app', initial).aliases[0]!.targets, ['/app/one']);
   assert.deepEqual(inspectBuildConfig(text, filename, '/app', updated).aliases[0]!.targets, ['/app/two']);
+  initial.set(shared, updated.get(shared)!);
+  assert.deepEqual(inspectBuildConfig(text, filename, '/app', initial).aliases[0]!.targets, ['/app/two']);
+});
+
+test('独立路径查询重播配置依赖，最近配置的新建、草稿替换和删除均更新别名', async () => {
+  const graph = fixture({ 'tsconfig.json': '{"compilerOptions":{"paths":{"@card":["./first"]}}}' });
+  const entry = graph.request.document.uri, near = new URL('tsconfig.json', entry).href;
+  const tracking = createDependencyTracking((uri) => graph.documents.get(uri) ?? 'missing');
+  const reader = { ...graph.reader, revision: tracking.observe, capture: tracking.capture };
+  const resolve = () => tracking.capture(() => createProjectFileResolver(reader, entry).resolve!('@card', entry, 'script'));
+  try {
+    const first = await resolve(), second = await resolve();
+    assert.deepEqual(second.value.candidates, first.value.candidates);
+    assert.match(first.value.candidates[0]!, /\/first$/);
+    assert.ok(second.dependencies.some((item) => item.uri === near));
+    for (const target of ['second', 'third']) {
+      graph.documents.set(near, JSON.stringify({ compilerOptions: { paths: { '@card': ['./' + target] } } }));
+      assert.ok((await resolve()).value.candidates[0]!.endsWith('/' + target));
+    }
+    graph.documents.delete(near);
+    assert.deepEqual((await resolve()).value.candidates, first.value.candidates);
+  } finally { tracking.dispose(); }
 });

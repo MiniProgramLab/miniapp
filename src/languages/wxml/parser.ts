@@ -108,9 +108,9 @@ export function readTag(text: string, start: number): TagToken {
   return { name: text.slice(nameRange.start, nameRange.end), nameRange, closing, attributes, start, end: closed ? index + 1 : index, closed, selfClosing: text[index - 1] === '/' };
 }
 
-/** 完整结构消费者共用词法对象，超大文档继续按当前位置解析。 */
-export function sharedReadTag(text: string, start: number): TagToken {
-  if (text.length > 250_000) return readTag(text, start);
+/** 需要全文索引的消费者共用完整快照，超出缓存预算时继续按位置解析。 */
+function completeTagSnapshot(text: string): LexicalSnapshot | undefined {
+  if (text.length > 250_000) return undefined;
   const snapshot = snapshotOf(text);
   let lexical = tagCache.peek(snapshot);
   if (!lexical) {
@@ -118,9 +118,20 @@ export function sharedReadTag(text: string, start: number): TagToken {
     for (const _tag of scanTags(text)) { /* 只建立完整词法快照。 */ }
     lexical = tagCache.peek(snapshot);
   }
-  if (!lexical?.tags) return readTag(text, start);
-  lexical.starts ??= new Map(lexical.tags.map((tag) => [tag.start, tag]));
-  return lexical.starts.get(start) ?? readTag(text, start);
+  return lexical;
+}
+
+/** 单次扫描持有同一份偏移索引，逐标签读取无需反复刷新全文缓存。 */
+export function createTagReader(text: string): (start: number) => TagToken {
+  const lexical = completeTagSnapshot(text);
+  if (!lexical?.tags) return (start) => readTag(text, start);
+  const starts = lexical.starts ??= new Map(lexical.tags.map((tag) => [tag.start, tag]));
+  return (start) => starts.get(start) ?? readTag(text, start);
+}
+
+/** 独立的位置查询沿用同一读取规则，超大文档仍按原位置解析。 */
+export function sharedReadTag(text: string, start: number): TagToken {
+  return createTagReader(text)(start);
 }
 
 /** 统一枚举真实标签，跳过注释、CDATA、处理指令、插值和 WXS 脚本内容。 */
@@ -161,18 +172,22 @@ export function* scanTags(text: string): Generator<TagToken> {
   tagCache.read(snapshot, () => ({ tags: parsed }));
 }
 
-/** 光标位于标签名称或属性时返回词法结果，未闭合标签支持末尾补全。 */
-export function tagAt(text: string, offset: number): TagToken | undefined {
+/** 已排序的词法或结构快照按起点二分，具体命中范围由调用方判断。 */
+export function tagStartingAtOrBefore(tags: readonly TagToken[], offset: number): TagToken | undefined {
+  let low = 0, high = tags.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (tags[middle]!.start <= offset) low = middle + 1; else high = middle;
+  }
+  return tags[low - 1];
+}
+
+/** 光标位于标签名称或属性时返回词法结果，连续路由查询可沿用全文索引。 */
+export function tagAt(text: string, offset: number, scan: 'cursor' | 'document' = 'cursor'): TagToken | undefined {
   if (offset < 0 || offset > text.length) return undefined;
-  const tags = tagCache.peek(snapshotOf(text))?.tags;
+  const tags = (scan === 'document' ? completeTagSnapshot(text) : tagCache.peek(snapshotOf(text)))?.tags;
   if (tags) {
-    // 完整快照中的标签按起点有序，连续光标查询无需从文件头枚举。
-    let low = 0, high = tags.length;
-    while (low < high) {
-      const middle = (low + high) >>> 1;
-      if (tags[middle]!.start <= offset) low = middle + 1; else high = middle;
-    }
-    const tag = tags[low - 1];
+    const tag = tagStartingAtOrBefore(tags, offset);
     return tag && offset >= tag.nameRange.start && (tag.closed ? offset < tag.end : offset <= tag.end) ? tag : undefined;
   }
   for (const tag of scanTags(text)) {

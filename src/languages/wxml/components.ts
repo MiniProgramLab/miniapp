@@ -1,5 +1,5 @@
 import { createComponentCache } from './component-cache';
-import type { ComponentInspection, CodeAction, Completion, ComponentLocation, ComponentProperty, ComponentResolver, ComponentScriptInfo, ComponentScriptResolver, ComponentUsages, Definition, Diagnostic, Hover, LanguageRequest, ProjectFileResolver, ScriptDefinitionResolver, SemanticType, TemplateExpression, TextRange, WorkspaceReader, WorkspaceText } from '../../api';
+import type { ComponentEvent, ComponentInspection, CodeAction, Completion, ComponentLocation, ComponentProperty, ComponentResolver, ComponentScriptInfo, ComponentScriptResolver, ComponentUsages, Definition, Diagnostic, Hover, LanguageRequest, ProjectFileResolver, ScriptDefinitionResolver, SemanticType, TemplateExpression, TextRange, WorkspaceReader, WorkspaceText } from '../../api';
 import { scanTags, tagAt } from './parser';
 import type { TagToken } from './parser';
 import { componentContexts } from './template-project';
@@ -83,6 +83,7 @@ class ComponentProject {
   private readonly metadata = new Map<string, Promise<ComponentScriptInfo | undefined>>();
   private readonly revisions = new Map<string, string>();
   private readonly components = new Map<string, Promise<ComponentInfo | undefined>>();
+  private readonly registrations = new Map<string, Promise<readonly { path: string; from: string }[]>>();
   private readonly root: string;
   private readonly reader: WorkspaceReader;
   private readonly scripts: ComponentScriptResolver;
@@ -90,6 +91,7 @@ class ComponentProject {
   private readonly files: ProjectFileResolver | undefined;
   private bytes = 0;
   private environment?: Promise<{ roots: readonly string[]; global: Readonly<Record<string, string>>; from: string; open: boolean }>;
+  private standalone?: Promise<boolean>;
 
   /** 为脚本解析器注入同一读快照，确保配置、属性和插槽来自一致的缓冲区。 */
   constructor(private readonly source: WorkspaceReader, private readonly factory: (reader: WorkspaceReader) => ComponentScriptResolver, private readonly request: LanguageRequest, private readonly options: ComponentOptions, private readonly inspections?: ReturnType<typeof createComponentCache>) {
@@ -183,16 +185,32 @@ class ComponentProject {
     })();
   }
 
+  /** 同一文档快照中的重复标签共享注册结果，保留每个标签的诊断位置。 */
+  private registration(name: string): Promise<readonly { path: string; from: string }[]> {
+    let pending = this.registrations.get(name);
+    if (!pending) {
+      pending = this.resolveRegistration(name);
+      this.registrations.set(name, pending);
+    }
+    return pending;
+  }
+
+  /** 没有独立页面配置的模板可能沿 import 和 include 继承组件注册。 */
+  private isStandalone(): Promise<boolean> {
+    return this.standalone ??= (async () => {
+      const base = this.request.document.uri.replace(/\.wxml$/i, '');
+      return !(await this.reader.read(base + '.json')) && !(await this.reader.read(base + '.ts')) && !(await this.reader.read(base + '.js'));
+    })();
+  }
+
   /** 本文件的组件注册覆盖应用全局注册。 */
-  private async registration(name: string): Promise<readonly { path: string; from: string }[]> {
+  private async resolveRegistration(name: string): Promise<readonly { path: string; from: string }[]> {
     const local = await this.config(this.request.document.uri.replace(/\.wxml$/i, ''));
     if (name in local) return [{ path: local[name]!, from: this.request.document.uri }];
     const environment = await this.settings();
-    // 已有独立页面配置时，无需为普通未注册标签枚举整个工作区。
-    const base = this.request.document.uri.replace(/\.wxml$/i, '');
-    const standalone = !(await this.reader.read(base + '.json')) && !(await this.reader.read(base + '.ts')) && !(await this.reader.read(base + '.js'));
     const registrations: { path: string; from: string }[] = [];
-    if (standalone && this.reader.findFiles) {
+    // 已有独立页面配置时，无需为普通未注册标签枚举整个工作区。
+    if (this.reader.findFiles && await this.isStandalone()) {
       const contexts = await componentContexts(this.reader, this.request, { maxFiles: this.options.maxTemplateFiles ?? 500 });
       for (const uri of new Set(contexts.map((context) => context.uri).filter((uri) => uri !== this.request.document.uri))) {
         const config = await this.config(uri.replace(/\.wxml$/i, ''));
@@ -287,7 +305,9 @@ class ComponentProject {
   /** 完整的消费页面配置才允许检查注册，独立模板和未知宏保持开放。 */
   private async closedRegistration(): Promise<boolean> {
     const base = this.request.document.uri.replace(/\.wxml$/i, '');
-    for (const suffix of ['.json', '.config.ts', '.config.js', '.ts', '.js']) {
+    const json = await this.inspect(base + '.json', false, { properties: [], events: false });
+    if (json) return json.registrationComplete === true && !(await this.settings()).open;
+    for (const suffix of ['.config.ts', '.config.js', '.ts', '.js']) {
       const info = await this.inspect(base + suffix);
       if (info) return info.registrationComplete === true && !(await this.settings()).open;
     }
@@ -399,6 +419,10 @@ class ComponentProject {
           const script = /\.wxml$/i.test(target) ? undefined : locationOnly && this.scripts.locate
             ? { definitions: await this.scripts.locate(this.request, target), description: '', properties: [], registrations: {} }
             : await this.inspect(target, includeInstance, inspection);
+          if (inspection.diagnostics) {
+            if (script) implementations.push({ ...script, slots: [] });
+            continue;
+          }
           if (locationOnly && script?.definitions.length) {
             implementations.push({ ...script, slots: [] });
             continue;
@@ -526,24 +550,67 @@ class ComponentProject {
     };
     const closed = await this.closedRegistration();
     const checkpoint = this.request.checkpoint;
-    for (const tag of scanTags(this.request.document.text)) {
+    const text = this.request.document.text;
+    const checkProperties = !!(scripts.analyze || scripts.expressionTypes);
+    const uses = new Map<string, { properties: Set<string>; events: Set<string> }>();
+    const base = this.request.document.uri.replace(/\.wxml$/i, '');
+    // 只有完整且独立的空注册表才能跳过契约扫描，未注册标签仍在下方诊断。
+    const collect = (checkProperties || scripts.signature) && (!closed || this.reader.navigation?.active || await this.isStandalone()
+      || Object.keys(await this.config(base)).length || Object.keys((await this.settings()).global).length);
+    if (collect) {
+      // 同名标签合并查询范围，第二遍按源码顺序输出各个使用点的诊断。
+      let scanned = 0;
+      for (const tag of scanTags(text)) {
+        if (this.request.cancellation.isCancellationRequested || ++scanned % 128 === 0 && checkpoint && !await checkpoint(this.request.cancellation)) return [];
+        if (tag.closing) continue;
+        let use = uses.get(tag.name);
+        if (!use) { use = { properties: new Set(), events: new Set() }; uses.set(tag.name, use); }
+        for (const attribute of tag.attributes) {
+          if (!attribute.valueRange) continue;
+          const binding = scripts.signature && eventAttribute(attribute.name);
+          if (binding && binding.name) use.events.add(binding.name);
+          if (checkProperties && text.slice(attribute.valueRange.start, attribute.valueRange.end).trimStart().startsWith('{{')) use.properties.add(camel(attribute.name));
+        }
+      }
+    }
+    const contracts = new Map<string, { properties: Map<string, ComponentProperty>; required: string[]; events: Map<string, ComponentEvent[]> } | null>();
+    for (const tag of scanTags(text)) {
       if (this.request.cancellation.isCancellationRequested || checkpoint && !await checkpoint(this.request.cancellation)) return [];
       if (tag.closing) continue;
       if (closed && !nativeTags.has(tag.name) && !(await this.registration(tag.name)).length) result.push({ range: tag.nameRange, severity: 'warning', code: 'unregistered-component', message: `组件 ${tag.name} 未在当前页面或应用中注册。` });
-      let component: ComponentInfo | undefined;
-      const supplied = new Set(tag.attributes.map((attribute) => camel(attribute.name)));
-      if (scripts.analyze || scripts.expressionTypes) {
-        component = await this.component(tag.name);
-        for (const property of component?.properties ?? []) if (property.required && !supplied.has(property.name)) {
-          result.push({ range: tag.nameRange, severity: 'warning', code: 'missing-property', message: `组件 ${tag.name} 缺少必填参数 ${property.name}。` });
+      if (!collect) continue;
+      let contract = contracts.get(tag.name);
+      const use = uses.get(tag.name);
+      if (contract === undefined && use && (checkProperties || use.events.size)) {
+        const diagnostics = { ...(checkProperties ? { properties: [...use.properties].sort() } : {}), events: [...use.events].sort() };
+        const component = await this.component(tag.name, false, false, { diagnostics, registrations: false }, false);
+        if (!component?.properties.length && !component?.events?.length) { contracts.set(tag.name, null); continue; }
+        contract = { properties: new Map(), required: [], events: new Map() };
+        // 多个调用页面可注册同一标签。参数取第一个匹配项，必填项和事件保留全部声明。
+        for (const property of component?.properties ?? []) {
+          if (!contract.properties.has(property.name)) contract.properties.set(property.name, property);
+          if (property.required) contract.required.push(property.name);
+        }
+        for (const event of component?.events ?? []) {
+          const group = contract.events.get(event.name);
+          if (group) group.push(event);
+          else contract.events.set(event.name, [event]);
+        }
+        contracts.set(tag.name, contract);
+      }
+      if (!contract) continue;
+      if (checkProperties) {
+        let supplied: Set<string> | undefined;
+        for (const name of contract.required) {
+          supplied ??= new Set(tag.attributes.map((attribute) => camel(attribute.name)));
+          if (!supplied.has(name)) result.push({ range: tag.nameRange, severity: 'warning', code: 'missing-property', message: `组件 ${tag.name} 缺少必填参数 ${name}。` });
         }
       }
       for (const attribute of tag.attributes) {
-        const property = component?.properties.find((property) => property.name === camel(attribute.name));
-        if (property?.valueType && attribute.valueRange && (scripts.analyze || scripts.expressionTypes)) {
+        const property = checkProperties && contract.properties.get(camel(attribute.name));
+        if (property && property.valueType && attribute.valueRange) {
           const request = { ...this.request, offset: attribute.valueRange.start + 2 };
           const expression = scriptExpression(request);
-          const text = this.request.document.text;
           if (expression && text.slice(expression.range.start - 2, expression.range.end + 2).trim() === text.slice(attribute.valueRange.start, attribute.valueRange.end).trim()) {
             if (scripts.expressionTypes) {
               // 预留源码顺序，后续按批次填回属性诊断。
@@ -558,9 +625,8 @@ class ComponentProject {
         }
         const binding = eventAttribute(attribute.name);
         if (!scripts.signature || !binding?.name || !attribute.valueRange || this.request.cancellation.isCancellationRequested) continue;
-        component ??= await this.component(tag.name);
-        const events = component?.events?.filter((event) => event.name === binding.name) ?? [];
-        if (!events.length) continue;
+        const events = contract.events.get(binding.name);
+        if (!events?.length) continue;
         const request = { ...this.request, offset: attribute.valueRange.start };
         const expression = scriptExpression(request);
         if (!expression?.event) continue;
