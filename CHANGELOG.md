@@ -2,6 +2,12 @@
 
 发版时根据当前 tag 与之前正式版本之间的提交记录，按当前发布版本号分类记录变更，并保留历史版本说明。
 
+## [0.0.7](https://github.com/MiniProgramLab/miniapp/compare/v0.0.6...v0.0.7) - 2026-11-26
+
+### 性能优化
+
+- 优化小程序插件诊断与导航性能（[02607b9](https://github.com/MiniProgramLab/miniapp/commit/02607b9a3895809eda657541c2504852dcb04327)）
+
 ## [0.0.6](https://github.com/MiniProgramLab/miniapp/compare/v0.0.5...v0.0.6) - 2026-11-16
 
 ### 新增功能
